@@ -6,7 +6,7 @@ from typing import Annotated
 
 from fastapi import APIRouter, Depends, HTTPException
 
-from app.core.db import get_engine
+from app.db.engine import get_engine
 from app.instrument.errors import (
     DuplicateInstrument,
     InputFileNotFound,

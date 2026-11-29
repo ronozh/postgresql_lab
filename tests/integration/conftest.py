@@ -14,7 +14,7 @@ from sqlalchemy import create_engine, text
 from testcontainers.postgres import PostgresContainer
 
 from app.core.config import get_settings
-from app.core.db import Base
+from app.db.base import Base
 
 PROJECT_ROOT = Path(__file__).parents[2]
 

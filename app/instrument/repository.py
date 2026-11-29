@@ -8,7 +8,7 @@ This is the only file to change when comparing insert strategies later
 
 from sqlalchemy import Connection, RowMapping, insert, select
 
-from app.instrument.models import InstrumentSource
+from app.db.models import InstrumentSource
 
 
 def insert_instruments(conn: Connection, rows: list[dict], source: str) -> int:

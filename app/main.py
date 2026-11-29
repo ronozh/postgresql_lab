@@ -10,8 +10,8 @@ from typing import Annotated
 from fastapi import Depends, FastAPI, HTTPException
 from sqlalchemy import Engine, text
 
-from app.core.db import get_engine
 from app.core.logging import setup_logging
+from app.db.engine import get_engine
 from app.instrument.router import router as instrument_router
 
 # Also loads settings, so a missing DATABASE_URL stops the app at startup.

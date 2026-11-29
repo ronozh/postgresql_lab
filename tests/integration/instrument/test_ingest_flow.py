@@ -3,8 +3,8 @@
 import pytest
 from sqlalchemy import func, select
 
+from app.db.models import InstrumentSource
 from app.instrument.errors import DuplicateInstrument
-from app.instrument.models import InstrumentSource
 from app.instrument.schemas import IngestResult
 
 pytestmark = pytest.mark.integration
