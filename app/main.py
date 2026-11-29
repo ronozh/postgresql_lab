@@ -10,7 +10,7 @@ from typing import Annotated
 from fastapi import Depends, FastAPI, HTTPException
 from sqlalchemy import Engine, text
 
-from app.core.db import get_engine, metadata
+from app.core.db import get_engine
 from app.core.logging import setup_logging
 from app.instrument.router import router as instrument_router
 
@@ -18,10 +18,8 @@ from app.instrument.router import router as instrument_router
 setup_logging()
 log = logging.getLogger(__name__)
 
-# TEMPORARY (stage 1 only): stage 2 replaces this with `alembic upgrade
-# head`, run by the entrypoint script before uvicorn starts.
-metadata.create_all(get_engine())
-
+# No schema work here: Alembic owns the schema. scripts/entrypoint.sh runs
+# `alembic upgrade head` before uvicorn starts.
 app = FastAPI(title="postgresql_lab")
 app.include_router(instrument_router)
 

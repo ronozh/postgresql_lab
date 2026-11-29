@@ -12,7 +12,12 @@ WORKDIR /code
 COPY requirements.txt .
 RUN pip install --no-cache-dir -r requirements.txt
 
+COPY alembic.ini .
+COPY alembic ./alembic
+COPY scripts ./scripts
 COPY app ./app
 
-# 0.0.0.0 so the port is reachable from outside the container.
-CMD ["uvicorn", "app.main:app", "--host", "0.0.0.0", "--port", "8000"]
+# Runs migrations, then uvicorn (see the script). Run through `sh` so it
+# doesn't depend on the file's executable bit surviving a checkout.
+# CMD (not ENTRYPOINT) so `docker compose run api alembic ...` can replace it.
+CMD ["sh", "scripts/entrypoint.sh"]

@@ -34,6 +34,8 @@ instrument_source = Table(
         server_default=func.now(),
     ),
     # One row per ISIN per source; the same ISIN from another vendor is a
-    # separate row, so sources can be compared later.
-    UniqueConstraint("isin", "source", name="uq_instrument_source_isin_source"),
+    # separate row, so sources can be compared later. The name,
+    # uq_instrument_source_isin_source, comes from the naming convention in
+    # app/core/db.py.
+    UniqueConstraint("isin", "source"),
 )
