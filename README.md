@@ -1,27 +1,27 @@
 # postgresql_lab
 
-A minimal pipeline: `POST /ingest` reads a JSONL file of bonds and writes the
-rows into PostgreSQL. It runs on FastAPI with SQLAlchemy 2.0 Core and psycopg 3,
-under Docker Compose.
+A learning project: `POST /ingest` reads a JSONL file of bonds and writes the
+rows into PostgreSQL. It runs on FastAPI (sync), SQLAlchemy 2.0 Core,
+psycopg 3, Alembic and Docker Compose.
 
-## 1. Start
+## Quick start
 
 ```bash
 docker compose up --build
 ```
 
-The `api` service starts once Postgres passes its healthcheck, then creates the
-`instrument_source` table. To log every SQL statement, set
-`SQL_ECHO: "true"` in `docker-compose.yml`.
+On startup the `api` container runs `alembic upgrade head`, then starts the
+API on http://localhost:8000. Interactive docs are at `/docs`.
+
+> **Coming from iteration 1?** Run `docker compose down -v` first. The old
+> volume holds a table made by `create_all` with no Alembic version, so the
+> first migration fails with `relation "instrument_source" already exists`.
+> See [Adopting Alembic on an existing database](#adopting-alembic-on-an-existing-database).
 
 ```bash
 curl -s localhost:8000/health
 # {"status":"ok","database":"ok"}
-```
 
-## 2. Ingest
-
-```bash
 curl -s -X POST localhost:8000/ingest \
   -H 'Content-Type: application/json' \
   -d '{"file_path": "/data/bonds.jsonl", "source": "VENDOR_A"}'
@@ -29,62 +29,204 @@ curl -s -X POST localhost:8000/ingest \
 ```
 
 `/data` is `./data` from this repo, mounted read-only into the container.
-To see the log lines: `docker compose logs -f api`.
+To see the log lines: `docker compose logs -f api`. To also see the SQL,
+set `SQL_ECHO: "true"` in `docker-compose.yml`.
 
-## 3. Check the rows
+Check the rows:
 
 ```bash
 docker compose exec db psql -U lab -d lab -c "
-  SELECT id, isin, source,
-         payload->>'name'        AS name,
-         payload->>'coupon_rate' AS coupon,
-         received_at
-  FROM instrument_source
-  ORDER BY id;"
+  SELECT id, isin, source, payload->>'name' AS name, payload->>'coupon_rate' AS coupon
+  FROM instrument_source ORDER BY id;"
 ```
 
 `->>` extracts a JSONB field as text. `->` would return it as JSONB.
 
-## 4. Ingest the same file again: it fails
+### Ingesting the same file twice fails, and that's correct
 
 ```bash
-curl -s -X POST localhost:8000/ingest \
-  -H 'Content-Type: application/json' \
-  -d '{"file_path": "/data/bonds.jsonl", "source": "VENDOR_A"}'
-# HTTP 409
-# {"detail":"duplicate key value violates unique constraint \"uq_instrument_source_isin_source\"
-#  DETAIL:  Key (isin, source)=(AU0000ACGB01, VENDOR_A) already exists."}
+# same request again
+# HTTP 409 {"detail":"duplicate key value violates unique constraint \"uq_instrument_source_isin_source\"
+#           DETAIL:  Key (isin, source)=(AU0000ACGB01, VENDOR_A) already exists."}
 ```
 
-Why this happens:
+- The table allows one row per `(isin, source)`. All 10 pairs already exist,
+  so the first row of the new batch violates the unique constraint.
+- Postgres stops at the first violation and fails the transaction. It
+  reports only the first clashing key.
+- The whole batch is one transaction (`engine.begin()` in the service), so
+  it all rolls back: the table still has exactly 10 rows.
+- Identity values used by the failed insert are not given back (sequences
+  ignore rollbacks), so the next successful insert has a gap in `id`. That
+  is expected. Never rely on ids being contiguous.
 
-- The table allows one row per `(isin, source)`. All 10 pairs are already
-  there, so the first row of the new batch violates the constraint.
-- Postgres stops at the first violation and marks the transaction as failed.
-  It reports only the first duplicate key, here `AU0000ACGB01`.
-- All 10 rows were sent in one transaction (`engine.begin()`). The exception
-  makes SQLAlchemy roll the whole transaction back, so **nothing** from the
-  second batch is kept. The table still has exactly 10 rows. That is the
-  all-or-nothing guarantee a transaction gives you.
-- One side effect: identity values used by the failed insert are not given
-  back (sequences ignore rollbacks), so the next successful insert has a gap
-  in `id`. That is expected. Never rely on ids being contiguous.
+The same file under `"source": "VENDOR_B"` succeeds (20 rows), because each
+`(isin, source)` pair is new.
 
-The same file under a different source works, because `(isin, source)` is
-then a new pair:
+Reset everything with `docker compose down -v`. `-v` also deletes the
+database volume.
+
+## Project structure
+
+```
+app/
+  main.py              create the app, include routers, /health
+  core/                config, logging, engine + shared MetaData
+  instrument/          models, schemas, router, service, repository, reader, errors
+alembic/               env.py + versions/ (one file per schema change)
+scripts/entrypoint.sh  alembic upgrade head, then uvicorn
+tests/                 unit/  api/  integration/  fixtures/
+```
+
+Why this shape:
+
+- **Folders by feature, not by technical layer.** Everything about
+  instruments lives in `app/instrument/`; a future `app/price/` copies the
+  same files. Shared infrastructure lives in `app/core/`. Dependencies point
+  one way: router → service → repository → core. Core imports nothing from
+  features.
+- **Router: HTTP only.** It knows status codes and Pydantic schemas, nothing
+  about SQL. It maps domain errors to HTTP: `InputFileNotFound` → 404,
+  `DuplicateInstrument` → 409.
+- **Service: business flow and the transaction boundary.** It owns
+  `with engine.begin() as conn:`, so one business action = one transaction.
+  It raises domain errors, never `HTTPException`, so a CLI or batch job could
+  reuse it.
+- **Repository: SQL only.** Plain functions that take a `Connection`, run
+  statements and never commit. This is the only file to change when trying
+  bulk insert vs `ON CONFLICT` vs `COPY`.
+- **Reader: pure parsing.** No DB and no HTTP, so it is trivial to unit-test.
+- **Dependency injection.** The router gets the service through
+  `Depends(get_instrument_service)`, so API tests can swap in a fake with
+  `app.dependency_overrides`.
+
+## Database migrations (Alembic)
+
+### How Alembic works
+
+- `models.py` describes the **target** schema.
+- Each file in `alembic/versions/` is **one step** from the previous version,
+  with an `upgrade()` and a `downgrade()`. The steps are chained by revision
+  ids: each file's `down_revision` names its parent.
+- The table **`alembic_version`** in the database records which step the
+  database is at.
+- **`alembic upgrade head`** applies every missing step in order. If the
+  database is already at head, it does nothing, so it is safe to run on
+  every start.
+
+### Everyday workflow
 
 ```bash
-curl -s -X POST localhost:8000/ingest \
-  -H 'Content-Type: application/json' \
-  -d '{"file_path": "/data/bonds.jsonl", "source": "VENDOR_B"}'
-# {"lines_read":10,"rows_inserted":10,"lines_failed":0}
+# 1. Edit app/<feature>/models.py
+# 2. Draft a migration. Mount the repo so the new file lands in alembic/versions/:
+docker compose run --rm -v "$PWD:/code" api alembic revision --autogenerate -m "add something"
+# 3. Read and fix the generated file (see below), then apply it:
+docker compose run --rm -v "$PWD:/code" api alembic upgrade head
+# Useful extras:
+docker compose run --rm api alembic current          # where is the DB?
+docker compose run --rm api alembic history          # the chain of steps
+docker compose run --rm api alembic downgrade -1     # undo the last step
+docker compose run --rm api alembic check            # do models and DB match?
+docker compose run --rm api alembic upgrade head --sql   # print the SQL, don't run it
 ```
 
-## 5. Reset
+Without `-v "$PWD:/code"`, the container uses the migrations baked into the
+image, so run `docker compose build` after adding one.
+
+### Autogenerate drafts; a human reviews
+
+Autogenerate compares the models with the **live database** and drafts the
+difference as a script. It is a draft, not a decision:
+
+- A **renamed column** shows up as *drop column + add column*. Applied
+  as-is, that deletes the data. Change it to `op.alter_column(...,
+  new_column_name=...)`.
+- It doesn't detect everything, for example primary-key renames and some
+  changes to server defaults.
+- It can't know about data: a migration that changes a column's type or
+  nullability may need a data step in between.
+
+Always read the file before `upgrade head`. `alembic check` (no differences
+between models and DB) is a useful last check.
+
+Constraint names come from the naming convention on the shared `MetaData`
+(`app/core/db.py`). Without it, Postgres invents names, and later migrations
+that drop or alter a constraint must guess them.
+
+### Migrations on startup
+
+`scripts/entrypoint.sh` runs `alembic upgrade head` and then `exec uvicorn`.
+That's fine for one container. **In production with several replicas**, each
+one would try to migrate at the same moment. Instead, run migrations once, as
+a separate job (a CI/CD step or a one-off task), before rolling out the new
+app version.
+
+### Adopting Alembic on an existing database
+
+When a database already has the tables (created by `create_all`, by hand, or
+by another tool):
+
+1. Write a baseline migration that creates the current schema, the way
+   `alembic/versions/…_create_instrument_source.py` does.
+2. Run `alembic stamp <baseline_revision>` against the existing database.
+   This **only writes the version** into `alembic_version` and runs no DDL.
+   From then on, `upgrade head` applies only the later steps.
+
+`stamp` is only safe if the database **really** matches the baseline. For
+example, iteration 1's `create_all` named the primary key
+`instrument_source_pkey`, while the baseline creates `pk_instrument_source`.
+After `stamp`, `alembic check` still reports a clean match (it doesn't
+compare primary-key names), but a later migration that refers to
+`pk_instrument_source` would fail on that database. Compare the schemas
+(`\d table` in psql) before you stamp.
+
+### Exercise: adding `payload_hash`
+
+The second migration adds a **nullable** `payload_hash` text column.
+Existing rows simply get `NULL`, and in Postgres 11+ this is a metadata-only
+change: no table rewrite, instant on any table size.
+
+To try it on a running stack: `\d instrument_source` in psql, then
+`alembic downgrade -1` (the column is gone), then `alembic upgrade head`
+(it's back).
+
+Making it **NOT NULL** on a table that already has rows is different:
+`ADD COLUMN payload_hash text NOT NULL` fails with
+`column "payload_hash" ... contains null values`, because the existing rows
+would break the constraint immediately. The usual options are:
+
+1. **Add nullable, backfill, then tighten** (the usual choice): add the
+   column as nullable, fill every row, then `ALTER COLUMN ... SET NOT NULL`.
+   That can be one migration, or several if the backfill is large and must
+   run in batches. For a hash, do the backfill in Python with the same
+   function the app uses. Postgres's `jsonb::text` doesn't produce the same
+   bytes as Python's `json.dumps(sort_keys=True)`, so hashes calculated in
+   SQL wouldn't match.
+2. **Add with a server default**:
+   `op.add_column(..., sa.Column(..., nullable=False, server_default="..."))`.
+   Every existing row gets the default. That's fine when the default is a
+   real value (`status = 'active'`), but wrong when it would be a fake
+   placeholder (a "hash" that isn't one).
+
+## Tests
 
 ```bash
-docker compose down -v
+uv venv --python 3.12 .venv              # host python3 may be newer than 3.12
+uv pip install -r requirements-dev.txt
+
+.venv/bin/pytest tests/unit tests/api    # fast, no Docker
+.venv/bin/pytest tests/integration       # needs Docker running
+.venv/bin/pytest                         # everything
+.venv/bin/pytest -m "not integration"    # same as the first, by marker
 ```
 
-`-v` also deletes the `pgdata` volume, so the next `up` starts with an
-empty database.
+- **unit**: `read_jsonl()` on fixture files (valid, bad lines, duplicates).
+  No DB, no app.
+- **api**: FastAPI `TestClient` with the service replaced by a fake through
+  `dependency_overrides`. Checks status codes and bodies (200, 404, 409,
+  422). No DB.
+- **integration**: one `postgres:16` container per session (testcontainers).
+  `alembic upgrade head` runs against it, tables are truncated before each
+  test, and the real service is used: ingest → 10 rows; again →
+  `DuplicateInstrument` and still 10 rows; other source → 20 rows. Plus a
+  test that runs `downgrade base` and then `upgrade head`.
