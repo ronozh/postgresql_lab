@@ -82,9 +82,6 @@
   <dt>Mapped / mapped_column</dt>
   <dd>SQLAlchemy 2.0's typed way to declare a column on a model: the type hint sets nullability, <code>mapped_column</code> sets the SQL type and options.</dd>
 
-  <dt>Model package (app.db.models)</dt>
-  <dd>The package holding every table, one module per domain. Its <code>__init__.py</code> imports them all, so Alembic and the ER diagram need a single import.</dd>
-
   <dt>Marker (pytest)</dt>
   <dd>A label on tests (<code>unit</code>, <code>api</code>, <code>integration</code>) used to select them with <code>-m</code>.</dd>
 
@@ -93,6 +90,9 @@
 
   <dt>Migration (revision)</dt>
   <dd>One file in <code>alembic/versions/</code> with <code>upgrade()</code> and <code>downgrade()</code>, linked to its parent by <code>down_revision</code>.</dd>
+
+  <dt>Model package (app.db.models)</dt>
+  <dd>The package holding every table, one module per domain. Its <code>__init__.py</code> imports them all, so Alembic and the ER diagram need a single import.</dd>
 
   <dt>Naming convention</dt>
   <dd>Patterns on the MetaData that generate constraint names (<code>pk_…</code>, <code>uq_…</code>), so migrations can refer to them reliably.</dd>

@@ -81,6 +81,23 @@ The same file under `"source": "VENDOR_B"` succeeds (20 rows), because each
 Reset everything with `docker compose down -v`. `-v` also deletes the
 database volume.
 
+### After changing the code
+
+```bash
+docker compose up --build -d   # rebuild the image; the data volume is kept
+```
+
+The running container keeps its old image until you rebuild, so a new
+endpoint answers `{"detail":"Not Found"}` until then (`curl -s` hides the
+404 status; add `-i` to see it). On start, `alembic upgrade head` applies only
+the migrations the database is missing. You only need `down -v` to empty the
+database, or when the volume predates Alembic (no `alembic_version` table).
+
+If `localhost:8000` and `127.0.0.1:8000` give different answers, another
+process is listening on `127.0.0.1:8000`: check with
+`lsof -nP -iTCP:8000 -sTCP:LISTEN`. More in the docs: Bootstrap →
+Troubleshooting.
+
 ## Project structure
 
 ```
@@ -110,7 +127,7 @@ Why this shape:
   table is defined anywhere else.
 - **Router: HTTP only.** It knows status codes and Pydantic schemas, nothing
   about SQL. It maps domain errors to HTTP: `InputFileNotFound` → 404,
-  `DuplicateInstrument` → 409.
+  `DuplicateInstrument` → 409, `InstrumentNotFound` → 404.
 - **Service: business flow and the transaction boundary.** It owns
   `with engine.begin() as conn:`, so one business action = one transaction.
   It raises domain errors, never `HTTPException`, so a CLI or batch job could
@@ -279,13 +296,19 @@ uv pip install -r requirements-dev.txt
 .venv/bin/pytest -m "not integration"    # same as the first, by marker
 ```
 
-- **unit**: `read_jsonl()` on fixture files (valid, bad lines, duplicates).
-  No DB, no app.
-- **api**: FastAPI `TestClient` with the service replaced by a fake through
-  `dependency_overrides`. Checks status codes and bodies (200, 404, 409,
-  422). No DB.
-- **integration**: one `postgres:16` container per session (testcontainers).
-  `alembic upgrade head` runs against it, tables are truncated before each
-  test, and the real service is used: ingest → 10 rows; again →
-  `DuplicateInstrument` and still 10 rows; other source → 20 rows. Plus a
-  test that runs `downgrade base` and then `upgrade head`.
+- **unit** (10): `read_jsonl()` on fixture files (valid, bad lines,
+  duplicates); the ER diagram is in sync with the models and renders types
+  correctly; every table lives in `app/db/models/` and the package imports
+  every model module. No DB, no app.
+- **api** (7): FastAPI `TestClient` with the service replaced by a fake
+  through `dependency_overrides`. Checks status codes, bodies and the
+  arguments passed to the service: `POST /ingest` (200, 404, 409, 422) and
+  `GET /instruments/{source}/{isin}` (200, 404). No DB.
+- **integration** (9): one `postgres:16` container per session
+  (testcontainers). `alembic upgrade head` runs against it, tables are
+  truncated before each test, and the real service is used: ingest → 10
+  rows; again → `DuplicateInstrument` and still 10 rows; other source → 20
+  rows; a duplicate inside one file inserts nothing; bad lines are skipped
+  while good rows go in; reading one row back, and `InstrumentNotFound` for an
+  unknown ISIN or another source. Plus a test that runs `downgrade base` and then
+  `upgrade head`.

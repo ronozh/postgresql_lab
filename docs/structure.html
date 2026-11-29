@@ -65,7 +65,7 @@
 <h2>Dependency direction</h2>
 <figure class="diagram">
   <div class="canvas">
-    <svg viewBox="0 0 740 472" role="img" aria-label="Import direction: main.py includes the router; router calls service; service passes a connection to repository and parses with reader; repository imports its tables from app/db/models; models subclass Base in app/db/base.py; router gets the engine from app/db/engine.py, which reads Settings from app/core/config.py. Alembic and the ER diagram script import app.db.models. app/db and app/core import nothing from features.">
+    <svg viewBox="0 0 740 472" role="img" aria-label="Import direction: main.py includes the router; router calls service; service passes a connection to repository and parses with reader; repository imports its tables from app/db/models; models subclass Base in app/db/base.py; router and main.py (for /health) get the engine from app/db/engine.py, which reads Settings from app/core/config.py. Alembic and the ER diagram script import app.db.models. app/db and app/core import nothing from features.">
       <defs>
         <marker id="st-arrow" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="7" markerHeight="7" orient="auto-start-reverse"><path d="M0,0 L10,5 L0,10 z" class="d-head"/></marker>
         <marker id="st-arrow-accent" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="7" markerHeight="7" orient="auto-start-reverse"><path d="M0,0 L10,5 L0,10 z" class="d-head accent"/></marker>
@@ -141,6 +141,8 @@
       <!-- edges down into db and core -->
       <line class="d-edge" x1="75" y1="104" x2="75" y2="400" marker-end="url(#st-arrow)"/>
       <text class="d-l" x="83" y="222">setup_logging()</text>
+      <line class="d-edge" x1="130" y1="100" x2="198" y2="268" marker-end="url(#st-arrow)"/>
+      <text class="d-l" x="146" y="160" text-anchor="end">/health</text>
       <line class="d-edge" x1="260" y1="104" x2="260" y2="260" marker-end="url(#st-arrow)"/>
       <text class="d-l" x="268" y="222">get_engine()</text>
       <line class="d-edge" x1="660" y1="104" x2="660" y2="260" marker-end="url(#st-arrow)"/>

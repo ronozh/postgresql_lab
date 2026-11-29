@@ -132,6 +132,30 @@ exec uvicorn app.main:app --host 0.0.0.0 --port 8000</code></pre>
   <tr><td><code>SQL_ECHO</code></td><td><code>false</code></td><td><code>true</code> logs every SQL statement SQLAlchemy sends, through the same format.</td></tr>
 </table>
 
+<h2 id="rebuild">Rebuilding after a code change</h2>
+<p>The running container keeps the image it was started from. Pulling or editing code changes nothing until you rebuild:</p>
+<pre><code>docker compose up --build -d     # rebuild the api image, recreate the container, keep the data
+docker compose logs -f api       # watch: "alembic upgrade head", then "Application startup complete"</code></pre>
+<ul>
+  <li>The database volume (<code>pgdata</code>) survives, so ingested rows are still there. On start, <code>alembic upgrade head</code> applies only migrations the database doesn't have yet, and does nothing if it is already at head.</li>
+  <li><code>docker compose down -v</code> deletes the volume. Use it only to start from an empty database, or when the volume predates Alembic (iteration 1's <code>create_all</code> table has no <code>alembic_version</code>, so the first migration fails with <code>relation "instrument_source" already exists</code>). Check first with <code>docker compose exec db psql -U lab -d lab -c '\dt'</code>: if <code>alembic_version</code> is listed, a plain rebuild is enough.</li>
+  <li><code>docker compose run --rm api alembic check</code> confirms the rebuilt models and the database agree.</li>
+</ul>
+
+<h2 id="troubleshooting">Troubleshooting</h2>
+<table>
+  <tr><th>Symptom</th><th>Cause</th><th>Fix</th></tr>
+  <tr><td><code>curl -s</code> prints nothing useful, or <code>{"detail":"Not Found"}</code> for a route that exists in the code</td>
+      <td>The container runs an older image without that route. FastAPI answers 404 <code>Not Found</code> for any unknown path (and <code>-s</code> hides the status; add <code>-w ' [%{http_code}]\n'</code> or <code>-i</code> to see it).</td>
+      <td>Rebuild, as above. <code>curl -s localhost:8000/openapi.json</code> lists the routes the running app really has.</td></tr>
+  <tr><td>Answers that don't look like this API, only via <code>127.0.0.1:8000</code></td>
+      <td>Another process on your machine listens on <code>127.0.0.1:8000</code>. Docker publishes on all interfaces, and <code>localhost</code> may resolve to IPv6 <code>::1</code>, which reaches Docker; <code>127.0.0.1</code> reaches the other process.</td>
+      <td><code>lsof -nP -iTCP:8000 -sTCP:LISTEN</code> shows who listens. Stop the other process, or publish the API on another host port (<code>"8001:8000"</code> in <code>docker-compose.yml</code>).</td></tr>
+  <tr><td>The api container exits right after start</td>
+      <td>A migration failed; <code>set -e</code> stops the script before uvicorn.</td>
+      <td><code>docker compose logs api</code> shows the Alembic error. For <code>already exists</code>, see <code>down -v</code> above.</td></tr>
+</table>
+
       <footer class="pager">
         <a href="structure.html">← Code structure</a>
         <a href="request-lifecycle.html">Request lifecycle →</a>

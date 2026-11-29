@@ -30,6 +30,7 @@
 <h1>API reference</h1>
 <p class="lead">Three endpoints, all JSON. The base URL with Docker Compose is <code>http://localhost:8000</code>.</p>
 <p>FastAPI also serves an interactive version of this page, generated from the code: <a href="http://localhost:8000/docs">/docs</a> (Swagger UI), <a href="http://localhost:8000/redoc">/redoc</a>, and the raw schema at <a href="http://localhost:8000/openapi.json">/openapi.json</a>. Those need the stack running; this page doesn't.</p>
+<div class="note">After changing the code, rebuild (<code>docker compose up --build -d</code>) before calling a new endpoint: the running container still has the old routes and answers <code>{"detail": "Not Found"}</code>. See <a href="bootstrap.html#rebuild">Rebuilding</a> and <a href="bootstrap.html#troubleshooting">Troubleshooting</a>.</div>
 
 <h2 class="endpoint"><span class="method post">POST</span>/ingest</h2>
 <p>Read a JSONL file and insert every valid line into <code>instrument_source</code>, in one transaction.</p>
