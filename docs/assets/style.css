@@ -250,8 +250,15 @@ pre.mermaid svg { height: auto; }
 .learn strong:first-child { display: block; font-size: 0.85rem; color: var(--muted); }
 .learn ul { margin: 0.3rem 0 0; }
 
-/* Code walkthrough: line references inside explanations. */
+/* Code walkthrough: numbered listings copied from the code, and line
+   references (L12) in the explanations. Line numbers aren't selectable, so
+   copied code pastes cleanly. */
 .ln { font-family: var(--mono); font-size: 0.8em; color: var(--muted); }
+pre.listing .ln { font-size: inherit; opacity: 0.6; user-select: none; }
+p.file { margin: 1.2rem 0 -0.3rem; font-size: 0.85rem; color: var(--muted); }
+ol.lines { padding-left: 1.2rem; }
+ol.lines > li { list-style: none; margin: 0.35rem 0; }
+ol.lines > li > .ln:first-child { display: inline-block; min-width: 3.2rem; }
 
 dl.glossary dt { font-weight: 650; margin-top: 1rem; }
 dl.glossary dd { margin: 0.2rem 0 0 0; color: var(--text); }

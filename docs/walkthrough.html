@@ -1,0 +1,928 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>Code walkthrough · postgresql_lab</title>
+  <link rel="stylesheet" href="assets/style.css">
+</head>
+<body>
+  <header class="top">
+    <a class="brand" href="index.html">postgresql_lab</a>
+    <span class="tag">project documentation · opens offline</span>
+  </header>
+  <div class="layout">
+    <nav class="side" aria-label="Pages">
+      <ol>
+      <li class="part">Start here</li>
+      <li><a href="index.html">Overview and course map</a></li>
+      <li><a href="big-picture.html">The big picture</a></li>
+      <li class="part">Foundations</li>
+      <li><a href="python.html">Python you will meet</a></li>
+      <li><a href="uvicorn.html">uvicorn and ASGI</a></li>
+      <li><a href="fastapi.html">FastAPI</a></li>
+      <li><a href="pydantic.html">Pydantic</a></li>
+      <li><a href="dependency-injection.html">Dependency injection</a></li>
+      <li><a href="middleware.html">Middleware</a></li>
+      <li><a href="logging.html">Logging</a></li>
+      <li><a href="sqlalchemy.html">SQLAlchemy and models</a></li>
+      <li class="part">This codebase</li>
+      <li><a href="structure.html">Code structure</a></li>
+      <li><a href="bootstrap.html">Bootstrap and entry point</a></li>
+      <li><a href="walkthrough.html" class="current" aria-current="page">Code walkthrough</a></li>
+      <li><a href="request-lifecycle.html">Request lifecycle</a></li>
+      <li><a href="data-model.html">Data model</a></li>
+      <li><a href="api.html">API reference</a></li>
+      <li class="part">Building</li>
+      <li><a href="migrations.html">Migrations</a></li>
+      <li><a href="testing.html">Testing</a></li>
+      <li><a href="tdd.html">TDD workflow</a></li>
+      <li class="part">Reference</li>
+      <li><a href="glossary.html">Glossary</a></li>
+      </ol>
+    </nav>
+    <main>
+<h1>Code walkthrough</h1>
+<p class="lead">Every file of the application, in the order they depend on each other: foundations first, then the instrument feature from the bottom up, then the entry point, the migration runner and the test wiring. Each listing is the real file; the notes under it explain the lines that matter and why they are written that way.</p>
+
+<div class="learn"><strong>How to read this page</strong>
+<ul>
+  <li>Keep <a href="big-picture.html">The big picture</a> open: each file below is one box in that diagram.</li>
+  <li><span class="ln">L12</span> refers to line 12 of the listing above it. Comments in the code already explain many lines; the notes add the reasoning and link to the Foundations page that teaches the concept.</li>
+  <li>Reading order is bottom-up (what a file imports is explained before the file). To follow a request top-down instead, read router → service → repository.</li>
+</ul></div>
+
+<p>Files, in reading order:</p>
+<ol>
+  <li><a href="#config">app/core/config.py</a> and <a href="#logging">app/core/logging.py</a>: settings and logs</li>
+  <li><a href="#base">app/db/base.py</a>, <a href="#models">app/db/models/</a>, <a href="#engine">app/db/engine.py</a>: the database layer</li>
+  <li><a href="#schemas">schemas.py</a>, <a href="#errors">errors.py</a>, <a href="#reader">reader.py</a>, <a href="#repository">repository.py</a>, <a href="#service">service.py</a>, <a href="#router">router.py</a>: the instrument feature</li>
+  <li><a href="#main">app/main.py</a> and <a href="#entrypoint">scripts/entrypoint.sh</a>: start-up</li>
+  <li><a href="#alembic">alembic/env.py</a>: migrations</li>
+  <li><a href="#tests">Test wiring</a>: the conftest files</li>
+</ol>
+
+<h2 id="config">app/core/config.py: settings</h2>
+<p class="file"><code>app/core/config.py</code></p>
+<pre class="listing"><code><span class="ln"> 1</span>  &quot;&quot;&quot;Settings from environment variables, loaded once.&quot;&quot;&quot;
+<span class="ln"> 2</span>
+<span class="ln"> 3</span>  from functools import lru_cache
+<span class="ln"> 4</span>
+<span class="ln"> 5</span>  from pydantic_settings import BaseSettings
+<span class="ln"> 6</span>
+<span class="ln"> 7</span>
+<span class="ln"> 8</span>  class Settings(BaseSettings):
+<span class="ln"> 9</span>      # Env var names are matched case-insensitively: DATABASE_URL -&gt; database_url.
+<span class="ln">10</span>      # No default for database_url, so a missing value is a validation error at
+<span class="ln">11</span>      # startup, not a confusing connection error on the first request.
+<span class="ln">12</span>      database_url: str
+<span class="ln">13</span>      log_level: str = &quot;INFO&quot;
+<span class="ln">14</span>      # pydantic parses &quot;true&quot;/&quot;false&quot;/&quot;1&quot;/&quot;0&quot; for us.
+<span class="ln">15</span>      sql_echo: bool = False
+<span class="ln">16</span>
+<span class="ln">17</span>
+<span class="ln">18</span>  # Cached: the environment is read once per process, and every caller gets the
+<span class="ln">19</span>  # same object. Tests can call get_settings.cache_clear() after changing env vars.
+<span class="ln">20</span>  @lru_cache
+<span class="ln">21</span>  def get_settings() -&gt; Settings:
+<span class="ln">22</span>      return Settings()</code></pre>
+<ol class="lines">
+  <li><span class="ln">L8</span> <code>Settings(BaseSettings)</code>: a Pydantic model whose fields are filled from environment variables. Same validation as request bodies (<a href="pydantic.html">Pydantic</a>).</li>
+  <li><span class="ln">L12</span> No default on <code>database_url</code>: a missing <code>DATABASE_URL</code> is a validation error when settings are first read, at start-up. <em>Fail fast</em> beats a confusing connection error on the first request.</li>
+  <li><span class="ln">L15</span> <code>sql_echo: bool</code>: the env var is a string; Pydantic converts <code>"true"</code>/<code>"1"</code>/<code>"yes"</code>.</li>
+  <li><span class="ln">L20–22</span> <code>@lru_cache</code> on a zero-argument function: a lazy singleton. The environment is read once; every caller shares one object. Tests change env vars, then call <code>get_settings.cache_clear()</code>.</li>
+</ol>
+<p><strong>Why a function, not a module-level <code>settings = Settings()</code>?</strong> A module-level object would read the environment at import, before tests can set it, and could not be reset.</p>
+
+<h2 id="logging">app/core/logging.py: one log format</h2>
+<p class="file"><code>app/core/logging.py</code></p>
+<pre class="listing"><code><span class="ln"> 1</span>  &quot;&quot;&quot;Logging setup. Called once, from main.py.
+<span class="ln"> 2</span>
+<span class="ln"> 3</span>  (This module is app.core.logging; the `import logging` below is still the
+<span class="ln"> 4</span>  standard library, because Python 3 imports are absolute.)
+<span class="ln"> 5</span>  &quot;&quot;&quot;
+<span class="ln"> 6</span>
+<span class="ln"> 7</span>  import logging
+<span class="ln"> 8</span>  import sys
+<span class="ln"> 9</span>
+<span class="ln">10</span>  from app.core.config import get_settings
+<span class="ln">11</span>
+<span class="ln">12</span>
+<span class="ln">13</span>  def setup_logging() -&gt; None:
+<span class="ln">14</span>      settings = get_settings()
+<span class="ln">15</span>
+<span class="ln">16</span>      # Configure once, at the root logger. Every module only calls
+<span class="ln">17</span>      # logging.getLogger(__name__) and inherits this format and level.
+<span class="ln">18</span>      logging.basicConfig(
+<span class="ln">19</span>          level=settings.log_level.upper(),
+<span class="ln">20</span>          # %(name)s is the logger name, i.e. the module path
+<span class="ln">21</span>          # (&quot;app.instrument.service&quot;, &quot;sqlalchemy.engine.Engine&quot;).
+<span class="ln">22</span>          format=&quot;%(asctime)s %(levelname)-7s %(name)s: %(message)s&quot;,
+<span class="ln">23</span>          # stdout, so `docker compose logs api` shows it.
+<span class="ln">24</span>          stream=sys.stdout,
+<span class="ln">25</span>          # force=True replaces any handler someone installed before us.
+<span class="ln">26</span>          force=True,
+<span class="ln">27</span>      )
+<span class="ln">28</span>
+<span class="ln">29</span>      # SQL echo: instead of create_engine(echo=True), which attaches its own
+<span class="ln">30</span>      # handler and duplicates lines, raise SQLAlchemy&#x27;s logger to INFO so its
+<span class="ln">31</span>      # SQL goes through the handler and format above.
+<span class="ln">32</span>      if settings.sql_echo:
+<span class="ln">33</span>          logging.getLogger(&quot;sqlalchemy.engine&quot;).setLevel(logging.INFO)</code></pre>
+<ol class="lines">
+  <li><span class="ln">L7</span> <code>import logging</code> inside a file named <code>logging.py</code> still imports the standard library, because imports are absolute (<a href="python.html">Python you will meet</a>).</li>
+  <li><span class="ln">L14</span> Reading settings here is what makes a missing <code>DATABASE_URL</code> stop the app at import time: <code>main.py</code> calls this first.</li>
+  <li><span class="ln">L18–27</span> One handler on the root logger; every module's logger propagates to it. <code>force=True</code> replaces handlers installed earlier, so this configuration always wins.</li>
+  <li><span class="ln">L32–33</span> SQL echo by raising one logger's level, so SQL lines use the same handler and format. The <a href="logging.html">Logging</a> page explains the tree, and why uvicorn's lines still look different.</li>
+</ol>
+
+<h2 id="base">app/db/base.py: Base and naming convention</h2>
+<p class="file"><code>app/db/base.py</code></p>
+<pre class="listing"><code><span class="ln"> 1</span>  &quot;&quot;&quot;Declarative Base and the naming convention for every table.&quot;&quot;&quot;
+<span class="ln"> 2</span>
+<span class="ln"> 3</span>  from sqlalchemy import MetaData
+<span class="ln"> 4</span>  from sqlalchemy.orm import DeclarativeBase
+<span class="ln"> 5</span>
+<span class="ln"> 6</span>  # Naming convention: every constraint and index gets a predictable name
+<span class="ln"> 7</span>  # without spelling it out. Without it, Postgres invents names
+<span class="ln"> 8</span>  # (e.g. &quot;instrument_source_pkey&quot;), and migrations that later drop or alter
+<span class="ln"> 9</span>  # a constraint have to guess them, which breaks across environments.
+<span class="ln">10</span>  # column_0_N_name joins all column names, so the unique constraint on
+<span class="ln">11</span>  # (isin, source) stays &quot;uq_instrument_source_isin_source&quot;, as in iteration 1.
+<span class="ln">12</span>  NAMING_CONVENTION = {
+<span class="ln">13</span>      &quot;pk&quot;: &quot;pk_%(table_name)s&quot;,
+<span class="ln">14</span>      &quot;fk&quot;: &quot;fk_%(table_name)s_%(column_0_name)s_%(referred_table_name)s&quot;,
+<span class="ln">15</span>      &quot;uq&quot;: &quot;uq_%(table_name)s_%(column_0_N_name)s&quot;,
+<span class="ln">16</span>      &quot;ix&quot;: &quot;ix_%(table_name)s_%(column_0_N_name)s&quot;,
+<span class="ln">17</span>      &quot;ck&quot;: &quot;ck_%(table_name)s_%(constraint_name)s&quot;,
+<span class="ln">18</span>  }
+<span class="ln">19</span>
+<span class="ln">20</span>
+<span class="ln">21</span>  class Base(DeclarativeBase):
+<span class="ln">22</span>      &quot;&quot;&quot;Parent of every model class.
+<span class="ln">23</span>
+<span class="ln">24</span>      Subclasses register their tables on Base.metadata: one MetaData for the
+<span class="ln">25</span>      whole app, so one object describes the complete schema. Alembic diffs the
+<span class="ln">26</span>      database against it (see alembic/env.py).
+<span class="ln">27</span>
+<span class="ln">28</span>      Declarative classes are only used to *define* tables. Repositories still
+<span class="ln">29</span>      run Core-style statements (insert(Model), select(Model.col)) on a
+<span class="ln">30</span>      Connection; we don&#x27;t use the ORM Session or unit of work.
+<span class="ln">31</span>      &quot;&quot;&quot;
+<span class="ln">32</span>
+<span class="ln">33</span>      metadata = MetaData(naming_convention=NAMING_CONVENTION)</code></pre>
+<ol class="lines">
+  <li><span class="ln">L12–18</span> The naming convention: templates for constraint and index names. With it, <code>UniqueConstraint("isin", "source")</code> is created as <code>uq_instrument_source_isin_source</code> in every environment, so migrations can refer to it by name.</li>
+  <li><span class="ln">L21</span> <code>DeclarativeBase</code>: every model subclasses <code>Base</code>, which registers its table on <code>Base.metadata</code>.</li>
+  <li><span class="ln">L33</span> One <code>MetaData</code> for the whole app: one object describes the complete schema. Alembic compares the database against it; the ER diagram is drawn from it; the integration tests truncate every table in it.</li>
+</ol>
+
+<h2 id="models">app/db/models/: the tables</h2>
+<p class="file"><code>app/db/models/__init__.py</code></p>
+<pre class="listing"><code><span class="ln"> 1</span>  &quot;&quot;&quot;Every table in the app, one module per domain.
+<span class="ln"> 2</span>
+<span class="ln"> 3</span>  Importing this package imports every model module, so all tables are on
+<span class="ln"> 4</span>  Base.metadata. It is the one import Alembic (alembic/env.py) and the ER
+<span class="ln"> 5</span>  diagram (scripts/gen_erd.py) need. When you add a module here, import it
+<span class="ln"> 6</span>  below; tests/unit/test_db_models.py fails until you do.
+<span class="ln"> 7</span>  &quot;&quot;&quot;
+<span class="ln"> 8</span>
+<span class="ln"> 9</span>  from app.db.models.instrument import InstrumentSource
+<span class="ln">10</span>
+<span class="ln">11</span>  __all__ = [&quot;InstrumentSource&quot;]</code></pre>
+<ol class="lines">
+  <li><span class="ln">L9</span> Importing the module defines the class, which registers the table. This one import is why <code>import app.db.models</code> is enough for Alembic to see every table.</li>
+  <li><span class="ln">L11</span> <code>__all__</code> lists the public names. <code>tests/unit/test_db_models.py</code> fails if a module in this folder isn't imported here, or if a table is defined anywhere else.</li>
+</ol>
+<p class="file"><code>app/db/models/instrument.py</code></p>
+<pre class="listing"><code><span class="ln"> 1</span>  &quot;&quot;&quot;Tables for the instrument domain (SQLAlchemy 2.0 declarative).
+<span class="ln"> 2</span>
+<span class="ln"> 3</span>  The class defines the table. It is not used for ORM sessions: the repository
+<span class="ln"> 4</span>  runs Core-style statements against it (insert(InstrumentSource), ...).
+<span class="ln"> 5</span>  &quot;&quot;&quot;
+<span class="ln"> 6</span>
+<span class="ln"> 7</span>  from datetime import datetime
+<span class="ln"> 8</span>  from typing import Any
+<span class="ln"> 9</span>
+<span class="ln">10</span>  from sqlalchemy import BigInteger, DateTime, Identity, Text, UniqueConstraint, func
+<span class="ln">11</span>  from sqlalchemy.dialects.postgresql import JSONB
+<span class="ln">12</span>  from sqlalchemy.orm import Mapped, mapped_column
+<span class="ln">13</span>
+<span class="ln">14</span>  from app.db.base import Base
+<span class="ln">15</span>
+<span class="ln">16</span>
+<span class="ln">17</span>  class InstrumentSource(Base):
+<span class="ln">18</span>      __tablename__ = &quot;instrument_source&quot;
+<span class="ln">19</span>      # One row per ISIN per source; the same ISIN from another vendor is a
+<span class="ln">20</span>      # separate row, so sources can be compared later. The name,
+<span class="ln">21</span>      # uq_instrument_source_isin_source, comes from the naming convention in
+<span class="ln">22</span>      # app/db/base.py.
+<span class="ln">23</span>      __table_args__ = (UniqueConstraint(&quot;isin&quot;, &quot;source&quot;),)
+<span class="ln">24</span>
+<span class="ln">25</span>      # Nullability comes from the type hint: Mapped[str] -&gt; NOT NULL,
+<span class="ln">26</span>      # Mapped[str | None] -&gt; NULL. The column type is always given explicitly:
+<span class="ln">27</span>      # Mapped[str] alone would mean VARCHAR, not TEXT, which is a schema change.
+<span class="ln">28</span>
+<span class="ln">29</span>      # Identity() -&gt; &quot;GENERATED BY DEFAULT AS IDENTITY&quot;, the SQL-standard
+<span class="ln">30</span>      # replacement for SERIAL.
+<span class="ln">31</span>      id: Mapped[int] = mapped_column(BigInteger, Identity(), primary_key=True)
+<span class="ln">32</span>      isin: Mapped[str] = mapped_column(Text)
+<span class="ln">33</span>      source: Mapped[str] = mapped_column(Text)
+<span class="ln">34</span>      # JSONB keeps the whole original object, so nothing the vendor sent is
+<span class="ln">35</span>      # lost, even fields we don&#x27;t model yet. It can be indexed and queried.
+<span class="ln">36</span>      payload: Mapped[dict[str, Any]] = mapped_column(JSONB)
+<span class="ln">37</span>      # SHA-256 of the payload, for detecting changed records on re-ingest
+<span class="ln">38</span>      # (not used yet). Nullable because existing rows have no hash: adding a
+<span class="ln">39</span>      # NOT NULL column to a populated table would fail (see README).
+<span class="ln">40</span>      payload_hash: Mapped[str | None] = mapped_column(Text)
+<span class="ln">41</span>      # server_default: the timestamp comes from the database clock, not from
+<span class="ln">42</span>      # whichever container ran the insert.
+<span class="ln">43</span>      received_at: Mapped[datetime] = mapped_column(
+<span class="ln">44</span>          DateTime(timezone=True), server_default=func.now()
+<span class="ln">45</span>      )</code></pre>
+<ol class="lines">
+  <li><span class="ln">L18</span> Table name: singular, snake_case, names one row.</li>
+  <li><span class="ln">L23</span> The business identity: one row per <code>(isin, source)</code>. The database enforces it even with concurrent ingests; this is what makes a repeated ingest fail with 409.</li>
+  <li><span class="ln">L31</span> Surrogate key: <code>BigInteger</code> + <code>Identity()</code> → <code>GENERATED BY DEFAULT AS IDENTITY</code>.</li>
+  <li><span class="ln">L32–33</span> <code>Mapped[str]</code> → NOT NULL; <code>Text</code> given explicitly, because the hint alone would mean <code>VARCHAR</code>.</li>
+  <li><span class="ln">L36</span> <code>JSONB</code>: the vendor object stored whole, so nothing is lost even before it is modelled.</li>
+  <li><span class="ln">L40</span> <code>Mapped[str | None]</code> → nullable: existing rows have no hash.</li>
+  <li><span class="ln">L43–45</span> <code>timestamptz</code> with a <code>server_default</code>: the database clock sets it, for every writer.</li>
+</ol>
+<p>The <a href="sqlalchemy.html#models">SQLAlchemy</a> page has the full guide to writing model files.</p>
+
+<h2 id="engine">app/db/engine.py: the connection pool</h2>
+<p class="file"><code>app/db/engine.py</code></p>
+<pre class="listing"><code><span class="ln"> 1</span>  &quot;&quot;&quot;The engine: one per process, created on first use.&quot;&quot;&quot;
+<span class="ln"> 2</span>
+<span class="ln"> 3</span>  from functools import lru_cache
+<span class="ln"> 4</span>
+<span class="ln"> 5</span>  from sqlalchemy import Engine, create_engine
+<span class="ln"> 6</span>
+<span class="ln"> 7</span>  from app.core.config import get_settings
+<span class="ln"> 8</span>
+<span class="ln"> 9</span>
+<span class="ln">10</span>  # Lazily created and cached: importing this module needs no DATABASE_URL and
+<span class="ln">11</span>  # opens no connection, so unit and API tests can import the app freely.
+<span class="ln">12</span>  # One engine per process, because it owns the connection pool.
+<span class="ln">13</span>  # pool_pre_ping: test a pooled connection before handing it out, so a
+<span class="ln">14</span>  # Postgres restart doesn&#x27;t surface as a random error on the next request.
+<span class="ln">15</span>  @lru_cache
+<span class="ln">16</span>  def get_engine() -&gt; Engine:
+<span class="ln">17</span>      return create_engine(get_settings().database_url, pool_pre_ping=True)</code></pre>
+<ol class="lines">
+  <li><span class="ln">L15</span> <code>@lru_cache</code> again: one engine per process, created on the first call, not at import. So importing the app needs no database, and unit and API tests run without one.</li>
+  <li><span class="ln">L17</span> <code>create_engine(url, pool_pre_ping=True)</code>: the engine owns a pool (5 connections, up to 10 more). Pre-ping tests a pooled connection before handing it out, so a Postgres restart costs one reconnect instead of one failed request.</li>
+</ol>
+
+<h2 id="schemas">app/instrument/schemas.py: the API's data shapes</h2>
+<p class="file"><code>app/instrument/schemas.py</code></p>
+<pre class="listing"><code><span class="ln"> 1</span>  &quot;&quot;&quot;Pydantic models: the shape of data crossing the API boundary.&quot;&quot;&quot;
+<span class="ln"> 2</span>
+<span class="ln"> 3</span>  from datetime import datetime
+<span class="ln"> 4</span>  from typing import Any
+<span class="ln"> 5</span>
+<span class="ln"> 6</span>  from pydantic import BaseModel
+<span class="ln"> 7</span>
+<span class="ln"> 8</span>
+<span class="ln"> 9</span>  class IngestRequest(BaseModel):
+<span class="ln">10</span>      # A missing field is rejected with 422 before any of our code runs.
+<span class="ln">11</span>      file_path: str
+<span class="ln">12</span>      source: str
+<span class="ln">13</span>
+<span class="ln">14</span>
+<span class="ln">15</span>  class IngestResult(BaseModel):
+<span class="ln">16</span>      # Returned by the service and sent as-is by the router. It holds plain
+<span class="ln">17</span>      # counts and nothing HTTP-specific, so a CLI could print the same object.
+<span class="ln">18</span>      lines_read: int
+<span class="ln">19</span>      rows_inserted: int
+<span class="ln">20</span>      lines_failed: int
+<span class="ln">21</span>
+<span class="ln">22</span>
+<span class="ln">23</span>  class StoredInstrument(BaseModel):
+<span class="ln">24</span>      # One stored row, as read back. payload is the original vendor object.
+<span class="ln">25</span>      isin: str
+<span class="ln">26</span>      source: str
+<span class="ln">27</span>      payload: dict[str, Any]
+<span class="ln">28</span>      received_at: datetime</code></pre>
+<ol class="lines">
+  <li><span class="ln">L9–12</span> <code>IngestRequest</code>: the JSON body of <code>POST /ingest</code>. Because it is a Pydantic model, FastAPI reads it from the body and answers 422 if a field is missing or not a string.</li>
+  <li><span class="ln">L15–20</span> <code>IngestResult</code>: what the service returns and the router sends. Plain counts, nothing HTTP-specific, so a CLI could print the same object.</li>
+  <li><span class="ln">L23–28</span> <code>StoredInstrument</code>: the response of the GET. It lists exactly the four fields clients get, not every column (<code>id</code> and <code>payload_hash</code> are internal). <code>datetime</code> serialises as ISO 8601 with its timezone.</li>
+</ol>
+<p>Separate request and response models, never the table class: see "Writing schemas.py" in <a href="pydantic.html">Pydantic</a>.</p>
+
+<h2 id="errors">app/instrument/errors.py: domain errors</h2>
+<p class="file"><code>app/instrument/errors.py</code></p>
+<pre class="listing"><code><span class="ln"> 1</span>  &quot;&quot;&quot;Domain exceptions for the instrument feature.
+<span class="ln"> 2</span>
+<span class="ln"> 3</span>  The service raises these instead of HTTPException, so it stays usable from a
+<span class="ln"> 4</span>  CLI or batch job. The router alone decides which HTTP status each one means.
+<span class="ln"> 5</span>  &quot;&quot;&quot;
+<span class="ln"> 6</span>
+<span class="ln"> 7</span>
+<span class="ln"> 8</span>  class InputFileNotFound(Exception):
+<span class="ln"> 9</span>      def __init__(self, file_path: str):
+<span class="ln">10</span>          super().__init__(f&quot;File not found: {file_path}&quot;)
+<span class="ln">11</span>          self.file_path = file_path
+<span class="ln">12</span>
+<span class="ln">13</span>
+<span class="ln">14</span>  class DuplicateInstrument(Exception):
+<span class="ln">15</span>      &quot;&quot;&quot;An (isin, source) pair in the batch already exists; nothing was inserted.&quot;&quot;&quot;
+<span class="ln">16</span>
+<span class="ln">17</span>
+<span class="ln">18</span>  class InstrumentNotFound(Exception):
+<span class="ln">19</span>      def __init__(self, source: str, isin: str):
+<span class="ln">20</span>          super().__init__(f&quot;Instrument not found: source={source} isin={isin}&quot;)
+<span class="ln">21</span>          self.source = source
+<span class="ln">22</span>          self.isin = isin</code></pre>
+<ol class="lines">
+  <li><span class="ln">L8–11</span> The message is built once, in the exception, so every caller (router, logs, a future CLI) shows the same text. The value is also kept as an attribute for callers that need it.</li>
+  <li><span class="ln">L14–15</span> <code>DuplicateInstrument</code> takes its message from the caller: the database's own error text, which names the clashing key.</li>
+  <li>No status codes anywhere in this file. Which HTTP status a business situation deserves is the router's decision.</li>
+</ol>
+
+<h2 id="reader">app/instrument/reader.py: parsing, no I/O beyond the file</h2>
+<p class="file"><code>app/instrument/reader.py</code></p>
+<pre class="listing"><code><span class="ln"> 1</span>  &quot;&quot;&quot;Parse a JSONL file into rows. Pure Python: no DB, no HTTP.&quot;&quot;&quot;
+<span class="ln"> 2</span>
+<span class="ln"> 3</span>  import json
+<span class="ln"> 4</span>  import logging
+<span class="ln"> 5</span>  from dataclasses import dataclass, field
+<span class="ln"> 6</span>
+<span class="ln"> 7</span>  log = logging.getLogger(__name__)
+<span class="ln"> 8</span>
+<span class="ln"> 9</span>
+<span class="ln">10</span>  @dataclass
+<span class="ln">11</span>  class ReadResult:
+<span class="ln">12</span>      rows: list[dict] = field(default_factory=list)
+<span class="ln">13</span>      lines_read: int = 0
+<span class="ln">14</span>      # Line numbers, not just a count, so callers and tests can see exactly
+<span class="ln">15</span>      # which lines were skipped.
+<span class="ln">16</span>      failed_lines: list[int] = field(default_factory=list)
+<span class="ln">17</span>
+<span class="ln">18</span>      @property
+<span class="ln">19</span>      def lines_failed(self) -&gt; int:
+<span class="ln">20</span>          return len(self.failed_lines)
+<span class="ln">21</span>
+<span class="ln">22</span>
+<span class="ln">23</span>  def read_jsonl(file_path: str) -&gt; ReadResult:
+<span class="ln">24</span>      &quot;&quot;&quot;Raises FileNotFoundError if the file doesn&#x27;t exist.&quot;&quot;&quot;
+<span class="ln">25</span>      result = ReadResult()
+<span class="ln">26</span>
+<span class="ln">27</span>      # Iterate the file object line by line instead of f.read(): memory stays
+<span class="ln">28</span>      # flat no matter how large the vendor file gets.
+<span class="ln">29</span>      with open(file_path, encoding=&quot;utf-8&quot;) as f:
+<span class="ln">30</span>          for line_no, line in enumerate(f, start=1):
+<span class="ln">31</span>              # A trailing newline or blank line isn&#x27;t data, so we don&#x27;t count it.
+<span class="ln">32</span>              if not line.strip():
+<span class="ln">33</span>                  continue
+<span class="ln">34</span>              result.lines_read += 1
+<span class="ln">35</span>
+<span class="ln">36</span>              try:
+<span class="ln">37</span>                  obj = json.loads(line)
+<span class="ln">38</span>              except json.JSONDecodeError as exc:
+<span class="ln">39</span>                  # One bad line shouldn&#x27;t sink the file. Log the line number
+<span class="ln">40</span>                  # (not the content, which could be huge) and move on.
+<span class="ln">41</span>                  result.failed_lines.append(line_no)
+<span class="ln">42</span>                  log.warning(&quot;Line %d: invalid JSON (%s), skipped&quot;, line_no, exc)
+<span class="ln">43</span>                  continue
+<span class="ln">44</span>
+<span class="ln">45</span>              # Valid JSON is not enough: isin goes into a NOT NULL column, and
+<span class="ln">46</span>              # without this check one bad row would fail the whole transaction.
+<span class="ln">47</span>              if not isinstance(obj, dict) or not obj.get(&quot;isin&quot;):
+<span class="ln">48</span>                  result.failed_lines.append(line_no)
+<span class="ln">49</span>                  log.warning(&quot;Line %d: not an object with an &#x27;isin&#x27;, skipped&quot;, line_no)
+<span class="ln">50</span>                  continue
+<span class="ln">51</span>
+<span class="ln">52</span>              result.rows.append(obj)
+<span class="ln">53</span>
+<span class="ln">54</span>      return result</code></pre>
+<ol class="lines">
+  <li><span class="ln">L10–20</span> A <code>@dataclass</code>, not a Pydantic model: internal data, nothing to validate, no JSON boundary. <code>field(default_factory=list)</code> gives each result its own list. <code>lines_failed</code> is derived from <code>failed_lines</code>, so the two can never disagree.</li>
+  <li><span class="ln">L29–30</span> Iterating the file object reads one line at a time: memory stays flat for any file size. <code>enumerate(f, start=1)</code> gives human line numbers for logs.</li>
+  <li><span class="ln">L32–34</span> Blank lines (including the trailing newline) aren't data and aren't counted.</li>
+  <li><span class="ln">L36–43</span> One bad line doesn't sink the file: record its number, log a warning (the number, not the content), continue.</li>
+  <li><span class="ln">L47</span> Valid JSON is not enough. <code>isinstance(obj, dict)</code> rejects arrays and numbers; <code>not obj.get("isin")</code> rejects a missing, <code>null</code> or empty ISIN. Without this, one bad row would violate <code>NOT NULL</code> and fail the whole transaction.</li>
+  <li><span class="ln">L52</span> The whole original object is kept, unmodified, for the JSONB column.</li>
+</ol>
+<p>Pure input → output with no database or HTTP, so it is tested with plain unit tests over fixture files.</p>
+
+<h2 id="repository">app/instrument/repository.py: SQL only</h2>
+<p class="file"><code>app/instrument/repository.py</code></p>
+<pre class="listing"><code><span class="ln"> 1</span>  &quot;&quot;&quot;SQL only. Each function takes a Connection that is already inside a
+<span class="ln"> 2</span>  transaction, runs statements, and never commits: the caller (the service)
+<span class="ln"> 3</span>  decides when a unit of work ends.
+<span class="ln"> 4</span>
+<span class="ln"> 5</span>  This is the only file to change when comparing insert strategies later
+<span class="ln"> 6</span>  (plain bulk insert vs ON CONFLICT vs COPY).
+<span class="ln"> 7</span>  &quot;&quot;&quot;
+<span class="ln"> 8</span>
+<span class="ln"> 9</span>  from sqlalchemy import Connection, RowMapping, insert, select
+<span class="ln">10</span>
+<span class="ln">11</span>  from app.db.models import InstrumentSource
+<span class="ln">12</span>
+<span class="ln">13</span>
+<span class="ln">14</span>  def insert_instruments(conn: Connection, rows: list[dict], source: str) -&gt; int:
+<span class="ln">15</span>      &quot;&quot;&quot;Bulk-insert rows for one source. Return the number of rows sent.&quot;&quot;&quot;
+<span class="ln">16</span>      if not rows:
+<span class="ln">17</span>          return 0
+<span class="ln">18</span>
+<span class="ln">19</span>      values = [{&quot;isin&quot;: r[&quot;isin&quot;], &quot;source&quot;: source, &quot;payload&quot;: r} for r in rows]
+<span class="ln">20</span>
+<span class="ln">21</span>      # A list of dicts makes SQLAlchemy send one INSERT with many parameter
+<span class="ln">22</span>      # sets (executemany) rather than N separate round trips.
+<span class="ln">23</span>      conn.execute(insert(InstrumentSource), values)
+<span class="ln">24</span>
+<span class="ln">25</span>      # All-or-nothing transaction: if the caller&#x27;s commit succeeds, every row
+<span class="ln">26</span>      # is in. That is more reliable than the driver&#x27;s executemany rowcount.
+<span class="ln">27</span>      return len(values)
+<span class="ln">28</span>
+<span class="ln">29</span>
+<span class="ln">30</span>  def get_instrument(conn: Connection, source: str, isin: str) -&gt; RowMapping | None:
+<span class="ln">31</span>      &quot;&quot;&quot;One stored row for (source, isin), or None if there is none.&quot;&quot;&quot;
+<span class="ln">32</span>      query = select(
+<span class="ln">33</span>          InstrumentSource.isin,
+<span class="ln">34</span>          InstrumentSource.source,
+<span class="ln">35</span>          InstrumentSource.payload,
+<span class="ln">36</span>          InstrumentSource.received_at,
+<span class="ln">37</span>      ).where(InstrumentSource.source == source, InstrumentSource.isin == isin)
+<span class="ln">38</span>      # one_or_none(): the unique constraint on (isin, source) guarantees at
+<span class="ln">39</span>      # most one row, and this would raise rather than hide it if that broke.
+<span class="ln">40</span>      return conn.execute(query).mappings().one_or_none()</code></pre>
+<ol class="lines">
+  <li><span class="ln">L14</span> Every repository function takes a <code>Connection</code> as its first argument. It never opens one and never commits: the caller owns the transaction, so several calls can share it.</li>
+  <li><span class="ln">L16–17</span> An empty batch is valid (a file of only bad lines). Return before sending an empty insert.</li>
+  <li><span class="ln">L19</span> Shape the rows for the table: <code>source</code> comes from the request, not the file; the payload is the whole object.</li>
+  <li><span class="ln">L23</span> <code>conn.execute(insert(Model), list_of_dicts)</code>: one statement, many parameter sets, sent in batches.</li>
+  <li><span class="ln">L27</span> Returning <code>len(values)</code> rather than the driver's row count: the transaction is all-or-nothing, so if the caller's commit succeeds, all were inserted.</li>
+  <li><span class="ln">L32–37</span> Select exactly the columns the caller needs; <code>.where(a, b)</code> joins conditions with AND. Values become bound parameters, never part of the SQL text.</li>
+  <li><span class="ln">L40</span> <code>.mappings()</code> gives dict-like rows (so the service can do <code>StoredInstrument(**row)</code>); <code>.one_or_none()</code> returns <code>None</code> for no row and raises if there were ever two, which the unique constraint rules out.</li>
+</ol>
+
+<h2 id="service">app/instrument/service.py: the business flow</h2>
+<p class="file"><code>app/instrument/service.py</code></p>
+<pre class="listing"><code><span class="ln"> 1</span>  &quot;&quot;&quot;Business flow for instruments, and the transaction boundary.
+<span class="ln"> 2</span>
+<span class="ln"> 3</span>  No HTTP here (no status codes, no HTTPException) and no SQL (that is in the
+<span class="ln"> 4</span>  repository). The service decides what happens and in which transaction.
+<span class="ln"> 5</span>  &quot;&quot;&quot;
+<span class="ln"> 6</span>
+<span class="ln"> 7</span>  import logging
+<span class="ln"> 8</span>
+<span class="ln"> 9</span>  from sqlalchemy import Engine
+<span class="ln">10</span>  from sqlalchemy.exc import IntegrityError
+<span class="ln">11</span>
+<span class="ln">12</span>  from app.instrument import repository
+<span class="ln">13</span>  from app.instrument.errors import (
+<span class="ln">14</span>      DuplicateInstrument,
+<span class="ln">15</span>      InputFileNotFound,
+<span class="ln">16</span>      InstrumentNotFound,
+<span class="ln">17</span>  )
+<span class="ln">18</span>  from app.instrument.reader import read_jsonl
+<span class="ln">19</span>  from app.instrument.schemas import IngestResult, StoredInstrument
+<span class="ln">20</span>
+<span class="ln">21</span>  log = logging.getLogger(__name__)
+<span class="ln">22</span>
+<span class="ln">23</span>  # Postgres SQLSTATE for unique_violation. We match on the code rather than
+<span class="ln">24</span>  # the message text, which can change between versions and locales.
+<span class="ln">25</span>  UNIQUE_VIOLATION = &quot;23505&quot;
+<span class="ln">26</span>
+<span class="ln">27</span>
+<span class="ln">28</span>  class InstrumentService:
+<span class="ln">29</span>      # The engine is passed in, not imported: the app passes the real one,
+<span class="ln">30</span>      # integration tests pass one pointing at a throwaway container.
+<span class="ln">31</span>      def __init__(self, engine: Engine):
+<span class="ln">32</span>          self._engine = engine
+<span class="ln">33</span>
+<span class="ln">34</span>      def ingest_file(self, file_path: str, source: str) -&gt; IngestResult:
+<span class="ln">35</span>          log.info(&quot;Ingest started: file=%s source=%s&quot;, file_path, source)
+<span class="ln">36</span>
+<span class="ln">37</span>          try:
+<span class="ln">38</span>              parsed = read_jsonl(file_path)
+<span class="ln">39</span>          except FileNotFoundError:
+<span class="ln">40</span>              log.error(&quot;File not found: %s&quot;, file_path)
+<span class="ln">41</span>              raise InputFileNotFound(file_path) from None
+<span class="ln">42</span>
+<span class="ln">43</span>          try:
+<span class="ln">44</span>              # One business action = one transaction. begin() commits when the
+<span class="ln">45</span>              # block ends and rolls back if anything inside raises, so a single
+<span class="ln">46</span>              # duplicate rejects the whole batch.
+<span class="ln">47</span>              with self._engine.begin() as conn:
+<span class="ln">48</span>                  rows_inserted = repository.insert_instruments(conn, parsed.rows, source)
+<span class="ln">49</span>          except IntegrityError as exc:
+<span class="ln">50</span>              # Only duplicates become a domain error. Any other constraint
+<span class="ln">51</span>              # failure is a bug, and should surface as one (500).
+<span class="ln">52</span>              if getattr(exc.orig, &quot;sqlstate&quot;, None) != UNIQUE_VIOLATION:
+<span class="ln">53</span>                  raise
+<span class="ln">54</span>              # By now the rollback has already happened.
+<span class="ln">55</span>              log.error(&quot;Ingest rolled back, nothing inserted: %s&quot;, exc.orig)
+<span class="ln">56</span>              raise DuplicateInstrument(str(exc.orig)) from exc
+<span class="ln">57</span>
+<span class="ln">58</span>          result = IngestResult(
+<span class="ln">59</span>              lines_read=parsed.lines_read,
+<span class="ln">60</span>              rows_inserted=rows_inserted,
+<span class="ln">61</span>              lines_failed=parsed.lines_failed,
+<span class="ln">62</span>          )
+<span class="ln">63</span>          log.info(&quot;Ingest finished: %s&quot;, result.model_dump())
+<span class="ln">64</span>          return result
+<span class="ln">65</span>
+<span class="ln">66</span>      def get_instrument(self, source: str, isin: str) -&gt; StoredInstrument:
+<span class="ln">67</span>          &quot;&quot;&quot;Raises InstrumentNotFound if there is no row for (source, isin).&quot;&quot;&quot;
+<span class="ln">68</span>          # connect(), not begin(): a single read has nothing to commit. The
+<span class="ln">69</span>          # connection still runs in a transaction, rolled back on close.
+<span class="ln">70</span>          with self._engine.connect() as conn:
+<span class="ln">71</span>              row = repository.get_instrument(conn, source, isin)
+<span class="ln">72</span>          if row is None:
+<span class="ln">73</span>              raise InstrumentNotFound(source, isin)
+<span class="ln">74</span>          return StoredInstrument(**row)</code></pre>
+<ol class="lines">
+  <li><span class="ln">L25</span> The SQLSTATE for a unique violation, named. Matching the code is stable; matching message text is not.</li>
+  <li><span class="ln">L31–32</span> The engine is a constructor argument, not imported: the app passes the real one, integration tests pass one pointing at a throwaway container. This is dependency injection without a framework.</li>
+  <li><span class="ln">L35</span> An INFO line with the identifiers someone will search for.</li>
+  <li><span class="ln">L37–41</span> Read and parse <em>before</em> opening the transaction, so a database connection is held only for the insert. <code>FileNotFoundError</code> (a technical error) becomes <code>InputFileNotFound</code> (a domain error); <code>from None</code> drops the original, which adds nothing.</li>
+  <li><span class="ln">L47–48</span> <strong>The transaction boundary.</strong> <code>engine.begin()</code> commits when the block ends normally and rolls back if anything inside raises. One business action, one transaction.</li>
+  <li><span class="ln">L49–53</span> Catch narrowly: only <code>IntegrityError</code>, and of those only unique violations. Any other constraint failure is a bug and is re-raised unchanged with a bare <code>raise</code>, to surface as a 500.</li>
+  <li><span class="ln">L55–56</span> By now the rollback has already happened. Log once, here, and raise the domain error; <code>from exc</code> keeps the database error in the traceback.</li>
+  <li><span class="ln">L58–64</span> Build the result from the parse counts and the insert count; log it; return a schema object.</li>
+  <li><span class="ln">L70–71</span> <code>engine.connect()</code> for a read: nothing to commit. The connection is released as soon as the block ends, before the result is built.</li>
+  <li><span class="ln">L72–74</span> "Not found" is a business outcome, so it is a domain error, not <code>None</code> passed up to the router. <code>StoredInstrument(**row)</code> maps the row to the response schema (and validates it).</li>
+</ol>
+
+<h2 id="router">app/instrument/router.py: HTTP only</h2>
+<p class="file"><code>app/instrument/router.py</code></p>
+<pre class="listing"><code><span class="ln"> 1</span>  &quot;&quot;&quot;HTTP only: parse the request, call the service, map domain errors to
+<span class="ln"> 2</span>  status codes. Nothing here knows about SQL or files.
+<span class="ln"> 3</span>  &quot;&quot;&quot;
+<span class="ln"> 4</span>
+<span class="ln"> 5</span>  from typing import Annotated
+<span class="ln"> 6</span>
+<span class="ln"> 7</span>  from fastapi import APIRouter, Depends, HTTPException
+<span class="ln"> 8</span>
+<span class="ln"> 9</span>  from app.db.engine import get_engine
+<span class="ln">10</span>  from app.instrument.errors import (
+<span class="ln">11</span>      DuplicateInstrument,
+<span class="ln">12</span>      InputFileNotFound,
+<span class="ln">13</span>      InstrumentNotFound,
+<span class="ln">14</span>  )
+<span class="ln">15</span>  from app.instrument.schemas import IngestRequest, IngestResult, StoredInstrument
+<span class="ln">16</span>  from app.instrument.service import InstrumentService
+<span class="ln">17</span>
+<span class="ln">18</span>  router = APIRouter(tags=[&quot;instrument&quot;])
+<span class="ln">19</span>
+<span class="ln">20</span>
+<span class="ln">21</span>  # The service comes in through Depends rather than being built inside the
+<span class="ln">22</span>  # endpoint, so API tests can swap in a fake with app.dependency_overrides
+<span class="ln">23</span>  # and run without a database.
+<span class="ln">24</span>  def get_instrument_service() -&gt; InstrumentService:
+<span class="ln">25</span>      return InstrumentService(get_engine())
+<span class="ln">26</span>
+<span class="ln">27</span>
+<span class="ln">28</span>  @router.post(&quot;/ingest&quot;, response_model=IngestResult)
+<span class="ln">29</span>  def ingest(
+<span class="ln">30</span>      req: IngestRequest,
+<span class="ln">31</span>      service: Annotated[InstrumentService, Depends(get_instrument_service)],
+<span class="ln">32</span>  ) -&gt; IngestResult:
+<span class="ln">33</span>      try:
+<span class="ln">34</span>          return service.ingest_file(req.file_path, req.source)
+<span class="ln">35</span>      except InputFileNotFound as exc:
+<span class="ln">36</span>          raise HTTPException(status_code=404, detail=str(exc))
+<span class="ln">37</span>      except DuplicateInstrument as exc:
+<span class="ln">38</span>          # 409 Conflict: the request is valid, but it clashes with data
+<span class="ln">39</span>          # already stored.
+<span class="ln">40</span>          raise HTTPException(status_code=409, detail=str(exc))
+<span class="ln">41</span>
+<span class="ln">42</span>
+<span class="ln">43</span>  @router.get(&quot;/instruments/{source}/{isin}&quot;, response_model=StoredInstrument)
+<span class="ln">44</span>  def get_instrument(
+<span class="ln">45</span>      source: str,
+<span class="ln">46</span>      isin: str,
+<span class="ln">47</span>      service: Annotated[InstrumentService, Depends(get_instrument_service)],
+<span class="ln">48</span>  ) -&gt; StoredInstrument:
+<span class="ln">49</span>      try:
+<span class="ln">50</span>          return service.get_instrument(source, isin)
+<span class="ln">51</span>      except InstrumentNotFound as exc:
+<span class="ln">52</span>          raise HTTPException(status_code=404, detail=str(exc))</code></pre>
+<ol class="lines">
+  <li><span class="ln">L18</span> One <code>APIRouter</code> per feature; <code>tags</code> groups its routes in <code>/docs</code>.</li>
+  <li><span class="ln">L24–25</span> The dependency provider. A new service per request is cheap (it only holds the shared engine). Tests replace this exact function through <code>app.dependency_overrides</code> (<a href="dependency-injection.html">Dependency injection</a>).</li>
+  <li><span class="ln">L28</span> Method and path; <code>response_model</code> validates and filters what is returned.</li>
+  <li><span class="ln">L30</span> <code>req: IngestRequest</code>: a Pydantic model, so it comes from the JSON body (<a href="fastapi.html">FastAPI</a>).</li>
+  <li><span class="ln">L31</span> <code>Annotated[InstrumentService, Depends(...)]</code>: the type for readers and editors, the provider for FastAPI.</li>
+  <li><span class="ln">L33–40</span> The whole endpoint: call one service method, map each domain error to a status. 404 for a missing file, 409 for a clash with stored data. Anything else propagates and becomes a 500.</li>
+  <li><span class="ln">L43–48</span> Path parameters by name: <code>{source}</code> and <code>{isin}</code> in the path become the <code>source</code> and <code>isin</code> arguments.</li>
+  <li><span class="ln">L49–52</span> Same shape as <code>ingest</code>. Both endpoints are plain <code>def</code>, so they run in the thread pool and may block on the database (<a href="uvicorn.html">uvicorn and ASGI</a>).</li>
+</ol>
+
+<h2 id="main">app/main.py: the entry point</h2>
+<p class="file"><code>app/main.py</code></p>
+<pre class="listing"><code><span class="ln"> 1</span>  &quot;&quot;&quot;Entry point: set up logging, create the app, include feature routers.
+<span class="ln"> 2</span>
+<span class="ln"> 3</span>  Endpoints are plain `def`. FastAPI runs them in a thread pool, so blocking
+<span class="ln"> 4</span>  DB and file calls don&#x27;t freeze the server.
+<span class="ln"> 5</span>  &quot;&quot;&quot;
+<span class="ln"> 6</span>
+<span class="ln"> 7</span>  import logging
+<span class="ln"> 8</span>  from typing import Annotated
+<span class="ln"> 9</span>
+<span class="ln">10</span>  from fastapi import Depends, FastAPI, HTTPException
+<span class="ln">11</span>  from sqlalchemy import Engine, text
+<span class="ln">12</span>
+<span class="ln">13</span>  from app.core.logging import setup_logging
+<span class="ln">14</span>  from app.db.engine import get_engine
+<span class="ln">15</span>  from app.instrument.router import router as instrument_router
+<span class="ln">16</span>
+<span class="ln">17</span>  # Also loads settings, so a missing DATABASE_URL stops the app at startup.
+<span class="ln">18</span>  setup_logging()
+<span class="ln">19</span>  log = logging.getLogger(__name__)
+<span class="ln">20</span>
+<span class="ln">21</span>  # No schema work here: Alembic owns the schema. scripts/entrypoint.sh runs
+<span class="ln">22</span>  # `alembic upgrade head` before uvicorn starts.
+<span class="ln">23</span>  app = FastAPI(title=&quot;postgresql_lab&quot;)
+<span class="ln">24</span>  app.include_router(instrument_router)
+<span class="ln">25</span>
+<span class="ln">26</span>
+<span class="ln">27</span>  # Lives here rather than in a feature: it checks the app&#x27;s infrastructure,
+<span class="ln">28</span>  # not any business data.
+<span class="ln">29</span>  @app.get(&quot;/health&quot;)
+<span class="ln">30</span>  def health(engine: Annotated[Engine, Depends(get_engine)]) -&gt; dict:
+<span class="ln">31</span>      # A real round trip to Postgres. The process being up doesn&#x27;t mean the
+<span class="ln">32</span>      # DB is reachable, and that is what callers usually need to know.
+<span class="ln">33</span>      try:
+<span class="ln">34</span>          with engine.connect() as conn:
+<span class="ln">35</span>              conn.execute(text(&quot;SELECT 1&quot;))
+<span class="ln">36</span>      except Exception:
+<span class="ln">37</span>          log.exception(&quot;Health check failed&quot;)
+<span class="ln">38</span>          raise HTTPException(status_code=503, detail=&quot;database unavailable&quot;)
+<span class="ln">39</span>      return {&quot;status&quot;: &quot;ok&quot;, &quot;database&quot;: &quot;ok&quot;}</code></pre>
+<ol class="lines">
+  <li><span class="ln">L13–15</span> Importing the router imports the whole feature (service, repository, models). Nothing connects yet.</li>
+  <li><span class="ln">L18</span> <code>setup_logging()</code> runs at import, before the app exists, so even start-up problems are logged in our format. It also reads settings: a missing <code>DATABASE_URL</code> stops here.</li>
+  <li><span class="ln">L23</span> The one application object: the ASGI callable uvicorn runs (<code>app.main:app</code>).</li>
+  <li><span class="ln">L24</span> Each feature contributes its router; adding a feature adds one line here.</li>
+  <li><span class="ln">L29–30</span> <code>/health</code> lives here because it checks infrastructure, not a feature. It takes the engine through <code>Depends(get_engine)</code>, so a test could override it.</li>
+  <li><span class="ln">L33–38</span> A real round trip (<code>SELECT 1</code>). The only broad <code>except Exception</code> in the code, on purpose: any failure means "not healthy". <code>log.exception</code> keeps the traceback; the client gets 503.</li>
+</ol>
+
+<h2 id="entrypoint">scripts/entrypoint.sh: the container's start command</h2>
+<p class="file"><code>scripts/entrypoint.sh</code></p>
+<pre class="listing"><code><span class="ln"> 1</span>  #!/bin/sh
+<span class="ln"> 2</span>  # Container start: bring the schema up to date, then start the API.
+<span class="ln"> 3</span>  #
+<span class="ln"> 4</span>  # Fine for a single container. With several replicas, every one would race
+<span class="ln"> 5</span>  # to migrate on start; in production, run `alembic upgrade head` once as a
+<span class="ln"> 6</span>  # separate job before rolling out the app.
+<span class="ln"> 7</span>
+<span class="ln"> 8</span>  # Stop at the first failing command: never start the API on a schema that
+<span class="ln"> 9</span>  # failed to migrate.
+<span class="ln">10</span>  set -e
+<span class="ln">11</span>
+<span class="ln">12</span>  alembic upgrade head
+<span class="ln">13</span>
+<span class="ln">14</span>  # exec replaces this shell with uvicorn, so uvicorn becomes PID 1 and gets
+<span class="ln">15</span>  # Docker&#x27;s SIGTERM directly, which lets it shut down gracefully on
+<span class="ln">16</span>  # `docker compose stop`.
+<span class="ln">17</span>  exec uvicorn app.main:app --host 0.0.0.0 --port 8000</code></pre>
+<ol class="lines">
+  <li><span class="ln">L10</span> <code>set -e</code>: stop at the first failing command, so a failed migration never leads to a running API.</li>
+  <li><span class="ln">L12</span> Bring the schema to the newest revision; does nothing if it is already there.</li>
+  <li><span class="ln">L17</span> <code>exec</code> replaces the shell with uvicorn (PID 1, receives SIGTERM). <code>--host 0.0.0.0</code> so the published port reaches it. See <a href="bootstrap.html">Bootstrap</a>.</li>
+</ol>
+
+<h2 id="alembic">alembic/env.py: the migration runner</h2>
+<p class="file"><code>alembic/env.py</code></p>
+<pre class="listing"><code><span class="ln"> 1</span>  &quot;&quot;&quot;Alembic runtime: connects to the database and runs migrations.
+<span class="ln"> 2</span>
+<span class="ln"> 3</span>  Every Alembic command (upgrade, downgrade, revision --autogenerate, check)
+<span class="ln"> 4</span>  runs this file.
+<span class="ln"> 5</span>  &quot;&quot;&quot;
+<span class="ln"> 6</span>
+<span class="ln"> 7</span>  from alembic import context
+<span class="ln"> 8</span>  from sqlalchemy import create_engine, pool
+<span class="ln"> 9</span>
+<span class="ln">10</span>  # One import puts every table on Base.metadata: app/db/models/__init__.py
+<span class="ln">11</span>  # imports each model module. Autogenerate only sees tables in target_metadata;
+<span class="ln">12</span>  # a table it can&#x27;t see looks deleted, and it would draft a DROP TABLE.
+<span class="ln">13</span>  # tests/unit/test_db_models.py guards that package, so nothing to add here
+<span class="ln">14</span>  # when a table or domain is added.
+<span class="ln">15</span>  import app.db.models  # noqa: F401
+<span class="ln">16</span>  from app.core.config import get_settings
+<span class="ln">17</span>  from app.core.logging import setup_logging
+<span class="ln">18</span>  from app.db.base import Base
+<span class="ln">19</span>
+<span class="ln">20</span>  config = context.config
+<span class="ln">21</span>
+<span class="ln">22</span>  # Same logging as the API. Integration tests can set this attribute to False
+<span class="ln">23</span>  # so a programmatic upgrade doesn&#x27;t reconfigure pytest&#x27;s log capture.
+<span class="ln">24</span>  if config.attributes.get(&quot;configure_logging&quot;, True):
+<span class="ln">25</span>      setup_logging()
+<span class="ln">26</span>
+<span class="ln">27</span>  # The &quot;target state&quot;: autogenerate diffs the live database against this.
+<span class="ln">28</span>  target_metadata = Base.metadata
+<span class="ln">29</span>
+<span class="ln">30</span>  # The URL comes from the same Settings the app uses (DATABASE_URL), not from
+<span class="ln">31</span>  # alembic.ini, so there is one source of truth per environment.
+<span class="ln">32</span>  database_url = get_settings().database_url
+<span class="ln">33</span>
+<span class="ln">34</span>
+<span class="ln">35</span>  def run_migrations_offline() -&gt; None:
+<span class="ln">36</span>      &quot;&quot;&quot;`alembic upgrade head --sql`: print the SQL instead of running it.
+<span class="ln">37</span>
+<span class="ln">38</span>      Useful for reviewing exactly what a migration will do, or for handing a
+<span class="ln">39</span>      script to a DBA.
+<span class="ln">40</span>      &quot;&quot;&quot;
+<span class="ln">41</span>      context.configure(
+<span class="ln">42</span>          url=database_url,
+<span class="ln">43</span>          target_metadata=target_metadata,
+<span class="ln">44</span>          literal_binds=True,
+<span class="ln">45</span>          dialect_opts={&quot;paramstyle&quot;: &quot;named&quot;},
+<span class="ln">46</span>      )
+<span class="ln">47</span>      with context.begin_transaction():
+<span class="ln">48</span>          context.run_migrations()
+<span class="ln">49</span>
+<span class="ln">50</span>
+<span class="ln">51</span>  def run_migrations_online() -&gt; None:
+<span class="ln">52</span>      # A one-off engine with no pool: a migration run is short-lived, so
+<span class="ln">53</span>      # there is nothing to gain from keeping connections open afterwards.
+<span class="ln">54</span>      engine = create_engine(database_url, poolclass=pool.NullPool)
+<span class="ln">55</span>      with engine.connect() as connection:
+<span class="ln">56</span>          context.configure(connection=connection, target_metadata=target_metadata)
+<span class="ln">57</span>          # Postgres has transactional DDL: each migration runs in a
+<span class="ln">58</span>          # transaction, so a failure halfway leaves the schema as it was.
+<span class="ln">59</span>          with context.begin_transaction():
+<span class="ln">60</span>              context.run_migrations()
+<span class="ln">61</span>
+<span class="ln">62</span>
+<span class="ln">63</span>  if context.is_offline_mode():
+<span class="ln">64</span>      run_migrations_offline()
+<span class="ln">65</span>  else:
+<span class="ln">66</span>      run_migrations_online()</code></pre>
+<ol class="lines">
+  <li><span class="ln">L15</span> The single import that puts every table on <code>Base.metadata</code>. If a table were missing, autogenerate would think it had been deleted and draft a <code>DROP TABLE</code>.</li>
+  <li><span class="ln">L24–25</span> Same logging as the app, unless a caller (the integration tests) opts out, because <code>force=True</code> would remove pytest's log capture.</li>
+  <li><span class="ln">L28</span> <code>target_metadata</code>: the state autogenerate and <code>alembic check</code> compare the database with.</li>
+  <li><span class="ln">L32</span> The URL comes from the same <code>Settings</code> as the app, not from <code>alembic.ini</code>: one source of truth per environment.</li>
+  <li><span class="ln">L35–48</span> Offline mode (<code>--sql</code>): print the SQL instead of running it, for review.</li>
+  <li><span class="ln">L54</span> <code>NullPool</code>: a migration run is short; keeping pooled connections afterwards is pointless.</li>
+  <li><span class="ln">L59–60</span> Each migration in a transaction: PostgreSQL's transactional DDL means a failure halfway leaves the schema as it was.</li>
+</ol>
+
+<h2 id="tests">Test wiring</h2>
+<p>The test files themselves are explained on <a href="testing.html">Testing</a>; these are the pieces that connect tests to the code above.</p>
+<p class="file"><code>tests/conftest.py</code></p>
+<pre class="listing"><code><span class="ln"> 1</span>  &quot;&quot;&quot;Shared by all test levels.&quot;&quot;&quot;
+<span class="ln"> 2</span>
+<span class="ln"> 3</span>  import os
+<span class="ln"> 4</span>  from pathlib import Path
+<span class="ln"> 5</span>
+<span class="ln"> 6</span>  import pytest
+<span class="ln"> 7</span>
+<span class="ln"> 8</span>  # Importing app.main loads Settings, which require DATABASE_URL. Unit and API
+<span class="ln"> 9</span>  # tests never connect (the engine is created lazily), so a dummy value is
+<span class="ln">10</span>  # enough; integration tests replace it with the container&#x27;s real URL.
+<span class="ln">11</span>  # setdefault: a DATABASE_URL already set in the shell wins.
+<span class="ln">12</span>  os.environ.setdefault(
+<span class="ln">13</span>      &quot;DATABASE_URL&quot;, &quot;postgresql+psycopg://unused:unused@localhost:1/unused&quot;
+<span class="ln">14</span>  )
+<span class="ln">15</span>
+<span class="ln">16</span>  # Data files, grouped by feature (fixtures/instrument/, later fixtures/price/).
+<span class="ln">17</span>  # Shared by all levels: the unit and integration tests read the same files.
+<span class="ln">18</span>  FIXTURES_DIR = Path(__file__).parent / &quot;fixtures&quot;
+<span class="ln">19</span>
+<span class="ln">20</span>
+<span class="ln">21</span>  @pytest.fixture
+<span class="ln">22</span>  def fixture_file():
+<span class="ln">23</span>      &quot;&quot;&quot;fixture_file(&quot;instrument/valid.jsonl&quot;) -&gt; absolute path as str, as the service expects.&quot;&quot;&quot;
+<span class="ln">24</span>      return lambda name: str(FIXTURES_DIR / name)</code></pre>
+<ol class="lines">
+  <li><span class="ln">L12–14</span> Importing <code>app.main</code> reads settings, which require <code>DATABASE_URL</code>. Unit and API tests never connect (the engine is lazy), so a dummy URL is enough. <code>setdefault</code> lets a real value from the shell win.</li>
+  <li><span class="ln">L21–24</span> A fixture that returns a function: tests call <code>fixture_file("instrument/valid.jsonl")</code> to get a path.</li>
+</ol>
+<p class="file"><code>tests/api/instrument/conftest.py</code></p>
+<pre class="listing"><code><span class="ln"> 1</span>  &quot;&quot;&quot;API-test fixtures for the instrument feature: the real router, a fake service.&quot;&quot;&quot;
+<span class="ln"> 2</span>
+<span class="ln"> 3</span>  import pytest
+<span class="ln"> 4</span>  from fastapi.testclient import TestClient
+<span class="ln"> 5</span>
+<span class="ln"> 6</span>  from app.instrument.router import get_instrument_service
+<span class="ln"> 7</span>  from app.main import app
+<span class="ln"> 8</span>
+<span class="ln"> 9</span>
+<span class="ln">10</span>  class FakeService:
+<span class="ln">11</span>      &quot;&quot;&quot;Stands in for InstrumentService. Every method returns `result` or
+<span class="ln">12</span>      raises `error` (set them in the test), and records its arguments in
+<span class="ln">13</span>      `calls`, so tests can check what the router passed on.&quot;&quot;&quot;
+<span class="ln">14</span>
+<span class="ln">15</span>      def __init__(self):
+<span class="ln">16</span>          self.result = None
+<span class="ln">17</span>          self.error = None
+<span class="ln">18</span>          self.calls = []
+<span class="ln">19</span>
+<span class="ln">20</span>      def _answer(self, *args):
+<span class="ln">21</span>          self.calls.append(args)
+<span class="ln">22</span>          if self.error:
+<span class="ln">23</span>              raise self.error
+<span class="ln">24</span>          return self.result
+<span class="ln">25</span>
+<span class="ln">26</span>      def ingest_file(self, file_path, source):
+<span class="ln">27</span>          return self._answer(file_path, source)
+<span class="ln">28</span>
+<span class="ln">29</span>      def get_instrument(self, source, isin):
+<span class="ln">30</span>          return self._answer(source, isin)
+<span class="ln">31</span>
+<span class="ln">32</span>
+<span class="ln">33</span>  @pytest.fixture
+<span class="ln">34</span>  def fake_service():
+<span class="ln">35</span>      return FakeService()
+<span class="ln">36</span>
+<span class="ln">37</span>
+<span class="ln">38</span>  @pytest.fixture
+<span class="ln">39</span>  def client(fake_service):
+<span class="ln">40</span>      # dependency_overrides is why the router takes the service through
+<span class="ln">41</span>      # Depends(): FastAPI calls our lambda instead of get_instrument_service.
+<span class="ln">42</span>      app.dependency_overrides[get_instrument_service] = lambda: fake_service
+<span class="ln">43</span>      yield TestClient(app)
+<span class="ln">44</span>      # The app object is shared across tests; don&#x27;t leak the fake.
+<span class="ln">45</span>      app.dependency_overrides.clear()</code></pre>
+<ol class="lines">
+  <li><span class="ln">L10–30</span> <code>FakeService</code> has the same methods as <code>InstrumentService</code>. Each returns <code>result</code> or raises <code>error</code> (set by the test) and records its arguments in <code>calls</code>. Python's duck typing means the router can't tell the difference.</li>
+  <li><span class="ln">L42</span> The override: whenever FastAPI would call <code>get_instrument_service</code>, it calls the lambda and gets the fake.</li>
+  <li><span class="ln">L43–45</span> <code>yield</code> the client to the test, then clear overrides even if the test failed, because the app object is shared.</li>
+</ol>
+<p class="file"><code>tests/integration/conftest.py, lines 22–73</code></p>
+<pre class="listing"><code><span class="ln">22</span>  @pytest.fixture(scope=&quot;session&quot;)
+<span class="ln">23</span>  def postgres_url():
+<span class="ln">24</span>      # Same major version as docker-compose.yml. driver=&quot;psycopg&quot; makes the URL
+<span class="ln">25</span>      # postgresql+psycopg://..., matching the app&#x27;s driver.
+<span class="ln">26</span>      with PostgresContainer(&quot;postgres:16&quot;, driver=&quot;psycopg&quot;) as pg:
+<span class="ln">27</span>          yield pg.get_connection_url()
+<span class="ln">28</span>      # Leaving the `with` block stops and removes the container.
+<span class="ln">29</span>
+<span class="ln">30</span>
+<span class="ln">31</span>  @pytest.fixture(scope=&quot;session&quot;)
+<span class="ln">32</span>  def alembic_config(postgres_url):
+<span class="ln">33</span>      &quot;&quot;&quot;Alembic config pointing at the test container.&quot;&quot;&quot;
+<span class="ln">34</span>      # alembic/env.py reads DATABASE_URL through Settings, exactly as in
+<span class="ln">35</span>      # production. So point the env var at the container and clear the
+<span class="ln">36</span>      # Settings cache, which still holds the dummy URL from tests/conftest.py.
+<span class="ln">37</span>      with pytest.MonkeyPatch.context() as mp:
+<span class="ln">38</span>          mp.setenv(&quot;DATABASE_URL&quot;, postgres_url)
+<span class="ln">39</span>          get_settings.cache_clear()
+<span class="ln">40</span>
+<span class="ln">41</span>          cfg = Config(str(PROJECT_ROOT / &quot;alembic.ini&quot;))
+<span class="ln">42</span>          # Don&#x27;t let env.py call setup_logging(): it would replace pytest&#x27;s
+<span class="ln">43</span>          # log-capture handlers.
+<span class="ln">44</span>          cfg.attributes[&quot;configure_logging&quot;] = False
+<span class="ln">45</span>          yield cfg
+<span class="ln">46</span>
+<span class="ln">47</span>      get_settings.cache_clear()
+<span class="ln">48</span>
+<span class="ln">49</span>
+<span class="ln">50</span>  @pytest.fixture(scope=&quot;session&quot;)
+<span class="ln">51</span>  def engine(postgres_url, alembic_config):
+<span class="ln">52</span>      # Migrate once for the whole session: the same command the container
+<span class="ln">53</span>      # runs on startup.
+<span class="ln">54</span>      command.upgrade(alembic_config, &quot;head&quot;)
+<span class="ln">55</span>
+<span class="ln">56</span>      engine = create_engine(postgres_url)
+<span class="ln">57</span>      yield engine
+<span class="ln">58</span>      engine.dispose()
+<span class="ln">59</span>
+<span class="ln">60</span>
+<span class="ln">61</span>  @pytest.fixture
+<span class="ln">62</span>  def clean_engine(engine):
+<span class="ln">63</span>      &quot;&quot;&quot;The session engine, with every table emptied before the test.
+<span class="ln">64</span>
+<span class="ln">65</span>      Truncating *before* (not after) means a test that crashed half-way can&#x27;t
+<span class="ln">66</span>      leave rows behind for the next one. RESTART IDENTITY resets ids, so tests
+<span class="ln">67</span>      see the same ids whatever order they run in. Tables come from the shared
+<span class="ln">68</span>      MetaData (Base.metadata), so new features are covered automatically.
+<span class="ln">69</span>      &quot;&quot;&quot;
+<span class="ln">70</span>      tables = &quot;, &quot;.join(t.name for t in Base.metadata.sorted_tables)
+<span class="ln">71</span>      with engine.begin() as conn:
+<span class="ln">72</span>          conn.execute(text(f&quot;TRUNCATE {tables} RESTART IDENTITY CASCADE&quot;))
+<span class="ln">73</span>      return engine</code></pre>
+<ol class="lines">
+  <li><span class="ln">L22–28</span> Session-scoped: one PostgreSQL container for the whole run, removed at the end.</li>
+  <li><span class="ln">L37–39</span> Point <code>DATABASE_URL</code> at the container and clear the settings cache, so <code>alembic/env.py</code> reads the new URL exactly as it would in production. <span class="ln">L44</span> stops <code>env.py</code> from reconfiguring logging under pytest.</li>
+  <li><span class="ln">L50–58</span> Build the schema with the real migrations (<code>command.upgrade(..., "head")</code>), not <code>create_all</code>: the tests prove the migrations work too.</li>
+  <li><span class="ln">L61–73</span> Empty every table <em>before</em> each test. <code>RESTART IDENTITY</code> resets ids so results don't depend on test order; reading table names from <code>Base.metadata</code> means new tables are covered automatically.</li>
+</ol>
+
+<h2>What to take away</h2>
+<ul>
+  <li>Every file has <strong>one job</strong>, stated in its docstring, and imports only from layers below it.</li>
+  <li><strong>Shared, expensive objects</strong> (settings, engine) are created lazily once; <strong>per-request objects</strong> (service, connection, transaction) are created per call and released quickly.</li>
+  <li><strong>Errors change type at each boundary</strong>: <code>FileNotFoundError</code>/<code>IntegrityError</code> → domain error (service) → <code>HTTPException</code> (router).</li>
+  <li><strong>Everything replaceable is passed in</strong> (engine to the service, connection to the repository, service to the endpoint), which is what makes each level testable on its own.</li>
+</ul>
+<p>Next: <a href="request-lifecycle.html">Request lifecycle</a> follows one request through these files at run time, and <a href="layers.html">Writing each layer</a> turns these patterns into rules for new code.</p>
+
+      <footer class="pager">
+        <a href="bootstrap.html">← Bootstrap and entry point</a>
+        <a href="request-lifecycle.html">Request lifecycle →</a>
+      </footer>
+    </main>
+  </div>
+</body>
+</html>

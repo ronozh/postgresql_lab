@@ -29,6 +29,7 @@
       <li class="part">This codebase</li>
       <li><a href="structure.html">Code structure</a></li>
       <li><a href="bootstrap.html">Bootstrap and entry point</a></li>
+      <li><a href="walkthrough.html">Code walkthrough</a></li>
       <li><a href="request-lifecycle.html" class="current" aria-current="page">Request lifecycle</a></li>
       <li><a href="data-model.html">Data model</a></li>
       <li><a href="api.html">API reference</a></li>
@@ -149,7 +150,7 @@
 <p><code>GET /instruments/{source}/{isin}</code> goes router → <code>service.get_instrument()</code> → <code>repository.get_instrument(conn, source, isin)</code>. The service uses <code>engine.connect()</code> instead of <code>begin()</code>, because a single read has nothing to commit; no row means <code>InstrumentNotFound</code>, which the router maps to 404.</p>
 
       <footer class="pager">
-        <a href="bootstrap.html">← Bootstrap and entry point</a>
+        <a href="walkthrough.html">← Code walkthrough</a>
         <a href="data-model.html">Data model →</a>
       </footer>
     </main>
