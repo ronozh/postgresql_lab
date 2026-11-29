@@ -1,5 +1,8 @@
 """Pydantic models: the shape of data crossing the API boundary."""
 
+from datetime import datetime
+from typing import Any
+
 from pydantic import BaseModel
 
 
@@ -15,3 +18,11 @@ class IngestResult(BaseModel):
     lines_read: int
     rows_inserted: int
     lines_failed: int
+
+
+class StoredInstrument(BaseModel):
+    # One stored row, as read back. payload is the original vendor object.
+    isin: str
+    source: str
+    payload: dict[str, Any]
+    received_at: datetime

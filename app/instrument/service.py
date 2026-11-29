@@ -12,7 +12,7 @@ from sqlalchemy.exc import IntegrityError
 from app.instrument import repository
 from app.instrument.errors import DuplicateInstrument, InputFileNotFound
 from app.instrument.reader import read_jsonl
-from app.instrument.schemas import IngestResult
+from app.instrument.schemas import IngestResult, StoredInstrument
 
 log = logging.getLogger(__name__)
 
@@ -58,3 +58,7 @@ class InstrumentService:
         )
         log.info("Ingest finished: %s", result.model_dump())
         return result
+
+    def get_instrument(self, source: str, isin: str) -> StoredInstrument:
+        """Raises InstrumentNotFound if there is no row for (source, isin)."""
+        raise NotImplementedError

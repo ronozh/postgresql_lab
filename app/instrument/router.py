@@ -7,8 +7,12 @@ from typing import Annotated
 from fastapi import APIRouter, Depends, HTTPException
 
 from app.core.db import get_engine
-from app.instrument.errors import DuplicateInstrument, InputFileNotFound
-from app.instrument.schemas import IngestRequest, IngestResult
+from app.instrument.errors import (
+    DuplicateInstrument,
+    InputFileNotFound,
+    InstrumentNotFound,
+)
+from app.instrument.schemas import IngestRequest, IngestResult, StoredInstrument
 from app.instrument.service import InstrumentService
 
 router = APIRouter(tags=["instrument"])
@@ -34,3 +38,15 @@ def ingest(
         # 409 Conflict: the request is valid, but it clashes with data
         # already stored.
         raise HTTPException(status_code=409, detail=str(exc))
+
+
+@router.get("/instruments/{source}/{isin}", response_model=StoredInstrument)
+def get_instrument(
+    source: str,
+    isin: str,
+    service: Annotated[InstrumentService, Depends(get_instrument_service)],
+) -> StoredInstrument:
+    try:
+        return service.get_instrument(source, isin)
+    except InstrumentNotFound as exc:
+        raise HTTPException(status_code=404, detail=str(exc))

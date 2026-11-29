@@ -13,3 +13,10 @@ class InputFileNotFound(Exception):
 
 class DuplicateInstrument(Exception):
     """An (isin, source) pair in the batch already exists; nothing was inserted."""
+
+
+class InstrumentNotFound(Exception):
+    def __init__(self, source: str, isin: str):
+        super().__init__(f"Instrument not found: source={source} isin={isin}")
+        self.source = source
+        self.isin = isin
