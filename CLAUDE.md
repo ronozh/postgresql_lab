@@ -6,17 +6,25 @@ Learning project: ingest vendor instrument files (JSONL) into PostgreSQL. Keep i
 Python 3.12, FastAPI (sync `def` endpoints), SQLAlchemy 2.0 (declarative models, Core-style statements; no ORM Session), psycopg 3, PostgreSQL 16, Alembic, pydantic-settings, Docker Compose, pytest + testcontainers.
 
 ## Structure
-- app/core/: config (Settings), logging, engine (`get_engine()`, lazy), `Base` (DeclarativeBase) with the naming convention. Imports nothing from features.
-- app/<feature>/ (instrument now, price later): models, schemas, router, service, repository, reader, errors.
-- Flow: router (HTTP only) -> service (business flow, owns `engine.begin()`) -> repository (SQL only, takes a Connection, never commits).
-- Service raises domain errors (errors.py); router maps them to HTTP status codes.
-- Router gets the service via `Depends(get_instrument_service)` so tests can override it.
-- Cross-feature: a feature may call another only through its service or repository functions; never import another feature's internals (reader, router, schemas, errors). No import cycles. core imports nothing from features.
+- app/core/: config, logging. Imports nothing from features.
+- app/db/: base.py (Base + naming convention), engine.py (get_engine), models/ (all tables, one file per domain; models/__init__.py imports them all). Imports nothing from features.
+- app/<feature>/: schemas, router, service, repository, reader, errors. Flat; split a file into a same-named subfolder only when it outgrows one file (e.g. reader.py -> parsers/ with one parser per vendor).
+- Flow: router (HTTP only) -> service (business flow, owns the transaction) -> repository (SQL only, takes a Connection, never commits).
+- Service raises domain errors; router maps them to HTTP status codes. Router gets the service via Depends.
+
+## Growth rules
+- New table: add it to app/db/models/<domain>.py, import it in models/__init__.py, then migrate.
+- New feature: new app/<feature>/ with the same files; tables go in app/db/models/.
+- Non-HTTP entry points (scheduled jobs, queue consumers): a thin jobs.py in the feature calling the same service.
+- Cross-feature calls: only through the other feature's service or repository functions; dependencies one way, no cycles. For a multi-feature action, the top-level service opens the transaction and passes the same Connection down.
+- Pluggable implementations (mappers, check rules, handlers, publishers): looked up by key from a registry, one file per implementation, never if/else chains.
+- Read and write APIs may later run as separate containers from the same image: keep routers thin, so splitting means separate read/write routers plus a second entry module, with no service changes.
+- These are rules for later: don't create jobs.py, registries or split routers until needed.
 
 ## Database
-- Models: declarative classes (`Mapped`, `mapped_column`, explicit column types) on `Base` from app/core/db.py. Repositories run Core-style statements (`insert(Model)`, `select(Model.col)`) on the passed Connection; ORM Session only for small single-row work, if ever.
+- Models: declarative classes (`Mapped`, `mapped_column`, explicit column types) on `Base` from app/db/base.py; features import them from app.db.models. Repositories run Core-style statements (`insert(Model)`, `select(Model.col)`) on the passed Connection; ORM Session only for small single-row work, if ever.
 - Schema changes only via Alembic, never create_all. After a schema change: new migration (autogenerate, then review), `alembic check` clean, `make docs` to regenerate docs/erd.mmd.
-- A new feature's models.py must be imported in alembic/env.py, or autogenerate will try to drop its tables.
+- Alembic and gen_erd see tables only via `import app.db.models`; tests/unit/test_db_models.py fails if a model module isn't imported there or a table lives elsewhere.
 - Don't hard-code constraint names; the naming convention generates them.
 - One business action = one transaction. Raw files are the source of truth; never silently drop or overwrite data.
 
