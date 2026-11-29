@@ -75,7 +75,7 @@ app/
   instrument/          models, schemas, router, service, repository, reader, errors
 alembic/               env.py + versions/ (one file per schema change)
 scripts/entrypoint.sh  alembic upgrade head, then uvicorn
-tests/                 unit/  api/  integration/  fixtures/
+tests/                 unit/<feature>/  api/<feature>/  integration/<feature>/  fixtures/<feature>/
 ```
 
 Why this shape:

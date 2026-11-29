@@ -13,10 +13,12 @@ os.environ.setdefault(
     "DATABASE_URL", "postgresql+psycopg://unused:unused@localhost:1/unused"
 )
 
+# Data files, grouped by feature (fixtures/instrument/, later fixtures/price/).
+# Shared by all levels: the unit and integration tests read the same files.
 FIXTURES_DIR = Path(__file__).parent / "fixtures"
 
 
 @pytest.fixture
 def fixture_file():
-    """fixture_file("valid.jsonl") -> absolute path as str, as the service expects."""
+    """fixture_file("instrument/valid.jsonl") -> absolute path as str, as the service expects."""
     return lambda name: str(FIXTURES_DIR / name)

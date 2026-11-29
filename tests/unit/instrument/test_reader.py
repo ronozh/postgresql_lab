@@ -8,7 +8,7 @@ pytestmark = pytest.mark.unit
 
 
 def test_valid_file_returns_every_line_as_a_row(fixture_file):
-    result = read_jsonl(fixture_file("valid.jsonl"))
+    result = read_jsonl(fixture_file("instrument/valid.jsonl"))
 
     assert result.lines_read == 10
     assert len(result.rows) == 10
@@ -22,7 +22,7 @@ def test_bad_lines_are_counted_and_skipped(fixture_file):
     # Fixture, by line number:
     #   1 valid | 2 blank | 3 valid | 4 invalid JSON | 5 object without isin
     #   6 JSON array | 7 empty isin | 8 whitespace only | 9 valid
-    result = read_jsonl(fixture_file("with_bad_lines.jsonl"))
+    result = read_jsonl(fixture_file("instrument/with_bad_lines.jsonl"))
 
     # Blank and whitespace-only lines are not data, so they are not counted.
     assert result.lines_read == 7
@@ -38,7 +38,7 @@ def test_bad_lines_are_counted_and_skipped(fixture_file):
 def test_duplicates_are_not_the_readers_concern(fixture_file):
     # The reader parses; whether an ISIN may appear twice is a database rule
     # (the unique constraint), tested at the integration level.
-    result = read_jsonl(fixture_file("duplicates.jsonl"))
+    result = read_jsonl(fixture_file("instrument/duplicates.jsonl"))
 
     assert result.lines_read == 3
     assert len(result.rows) == 3

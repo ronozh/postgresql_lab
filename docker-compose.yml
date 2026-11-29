@@ -37,7 +37,8 @@ services:
     depends_on:
       db:
         # Wait for the healthcheck above to pass, not just for the container
-        # to start. Otherwise create_tables() could race Postgres startup.
+        # to start. Otherwise the Alembic migrations that scripts/entrypoint.sh
+        # runs first could race Postgres startup.
         condition: service_healthy
 
 volumes:

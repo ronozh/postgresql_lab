@@ -11,6 +11,7 @@ Python 3.12, FastAPI (sync `def` endpoints), SQLAlchemy 2.0 Core (no ORM), psyco
 - Flow: router (HTTP only) -> service (business flow, owns `engine.begin()`) -> repository (SQL only, takes a Connection, never commits).
 - Service raises domain errors (errors.py); router maps them to HTTP status codes (InputFileNotFound 404, DuplicateInstrument 409).
 - Router gets the service via `Depends(get_instrument_service)` so tests can override it.
+- Cross-feature: a feature may call another only through its service or repository functions; never import another feature's internals (reader, router, schemas, errors). No import cycles. core imports nothing from features.
 
 ## Database
 - Schema changes only via Alembic: edit models.py, autogenerate, review the script, upgrade. Never use create_all.

@@ -1,4 +1,4 @@
-"""Real PostgreSQL for integration tests.
+"""Real PostgreSQL for integration tests, shared by every feature.
 
 One postgres:16 container per test session (starting one takes seconds; a
 test takes milliseconds). The schema is built by running the real Alembic
@@ -15,7 +15,6 @@ from testcontainers.postgres import PostgresContainer
 
 from app.core.config import get_settings
 from app.core.db import Base
-from app.instrument.service import InstrumentService
 
 PROJECT_ROOT = Path(__file__).parents[2]
 
@@ -72,9 +71,3 @@ def clean_engine(engine):
     with engine.begin() as conn:
         conn.execute(text(f"TRUNCATE {tables} RESTART IDENTITY CASCADE"))
     return engine
-
-
-@pytest.fixture
-def service(clean_engine):
-    # The real service, wired to the test database instead of the app's engine.
-    return InstrumentService(clean_engine)
