@@ -1,0 +1,352 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>Recipes · postgresql_lab</title>
+  <link rel="stylesheet" href="assets/style.css">
+</head>
+<body>
+  <header class="top">
+    <a class="brand" href="index.html">postgresql_lab</a>
+    <span class="tag">project documentation · opens offline</span>
+  </header>
+  <div class="layout">
+    <nav class="side" aria-label="Pages">
+      <ol>
+      <li class="part">Start here</li>
+      <li><a href="index.html">Overview and course map</a></li>
+      <li><a href="big-picture.html">The big picture</a></li>
+      <li class="part">Foundations</li>
+      <li><a href="python.html">Python you will meet</a></li>
+      <li><a href="uvicorn.html">uvicorn and ASGI</a></li>
+      <li><a href="fastapi.html">FastAPI</a></li>
+      <li><a href="pydantic.html">Pydantic</a></li>
+      <li><a href="dependency-injection.html">Dependency injection</a></li>
+      <li><a href="middleware.html">Middleware</a></li>
+      <li><a href="logging.html">Logging</a></li>
+      <li><a href="sqlalchemy.html">SQLAlchemy and models</a></li>
+      <li class="part">This codebase</li>
+      <li><a href="structure.html">Code structure</a></li>
+      <li><a href="bootstrap.html">Bootstrap and entry point</a></li>
+      <li><a href="walkthrough.html">Code walkthrough</a></li>
+      <li><a href="request-lifecycle.html">Request lifecycle</a></li>
+      <li><a href="data-model.html">Data model</a></li>
+      <li><a href="api.html">API reference</a></li>
+      <li class="part">Building</li>
+      <li><a href="layers.html">Writing each layer</a></li>
+      <li><a href="recipes.html" class="current" aria-current="page">Recipes</a></li>
+      <li><a href="tutorial.html">Tutorial: a new feature</a></li>
+      <li><a href="migrations.html">Migrations</a></li>
+      <li><a href="testing.html">Testing</a></li>
+      <li><a href="tdd.html">TDD workflow</a></li>
+      <li class="part">Reference</li>
+      <li><a href="glossary.html">Glossary</a></li>
+      </ol>
+    </nav>
+    <main>
+<h1>Recipes</h1>
+<p class="lead">Step-by-step patterns for the changes you will make most often. Each recipe says which files change, shows the code, and names the tests to write first. The code was run against this repository (on top of the <a href="tutorial.html">tutorial</a>'s price feature) and the outputs are real; none of it is in the repository.</p>
+
+<div class="learn"><strong>Recipes</strong>
+<ul>
+  <li>Endpoints: <a href="#list">a paginated list</a> · <a href="#field">a field in a response</a> · <a href="#patch">a partial update (PATCH)</a> · <a href="#delete">a delete</a></li>
+  <li>Schema: <a href="#column">a column</a> · <a href="#index">an index</a></li>
+  <li>Cross-cutting: <a href="#setting">a setting</a> · <a href="#handler">one exception handler for many errors</a> · <a href="#middleware">a middleware</a></li>
+  <li>Entry points: <a href="#job">a command-line job reusing a service</a></li>
+</ul></div>
+<p>Every recipe follows the same loop: failing test at the lowest level that can express the behaviour, minimal code, whole suite green, docs updated (<a href="tdd.html">TDD checklist</a>).</p>
+
+<h2 id="list">A paginated list endpoint</h2>
+<p><strong>Goal</strong>: <code>GET /instruments?source=VENDOR_A&amp;limit=3&amp;offset=2</code> returns one page of a source's instruments. <strong>Files</strong>: schemas, repository, service, router.</p>
+<pre><code># schemas.py: an envelope, so metadata can be added later without breaking clients
+class InstrumentPage(BaseModel):
+    items: list[StoredInstrument]
+    limit: int
+    offset: int
+
+# repository.py
+def list_instruments(conn: Connection, source: str, limit: int, offset: int) -&gt; list[RowMapping]:
+    """One page of a source's instruments, in a stable order (by ISIN)."""
+    query = (
+        select(InstrumentSource.isin, InstrumentSource.source,
+               InstrumentSource.payload, InstrumentSource.received_at)
+        .where(InstrumentSource.source == source)
+        .order_by(InstrumentSource.isin)
+        .limit(limit)
+        .offset(offset)
+    )
+    return list(conn.execute(query).mappings().all())
+
+# service.py
+def list_instruments(self, source: str, limit: int, offset: int) -&gt; InstrumentPage:
+    with self._engine.connect() as conn:
+        rows = repository.list_instruments(conn, source, limit, offset)
+    return InstrumentPage(items=[StoredInstrument(**r) for r in rows], limit=limit, offset=offset)
+
+# router.py
+@router.get("/instruments", response_model=InstrumentPage)
+def list_instruments(
+    source: str,
+    service: Annotated[InstrumentService, Depends(get_instrument_service)],
+    limit: Annotated[int, Query(ge=1, le=500)] = 100,
+    offset: Annotated[int, Query(ge=0)] = 0,
+) -&gt; InstrumentPage:
+    return service.list_instruments(source, limit, offset)</code></pre>
+<pre><code>GET /instruments?source=VENDOR_A&amp;limit=3&amp;offset=2   -&gt; items AU0000ACGB03, AU0000ACGB04, AU0000ACGB05
+GET /instruments?source=VENDOR_A&amp;limit=0            -&gt; 422
+GET /instruments                                    -&gt; 422 (source is required)</code></pre>
+<ul>
+  <li><strong>Always order</strong> a paged query by something unique, or pages overlap and skip rows.</li>
+  <li><strong>Always cap</strong> <code>limit</code>. Offset paging is fine for thousands of rows; for deep paging over millions, page by key (<code>WHERE isin &gt; :last_isin ORDER BY isin LIMIT n</code>).</li>
+  <li><strong>Tests</strong>: API (parameters reach the service, 422 on bad limits), integration (order, limit, offset against real rows).</li>
+</ul>
+
+<h2 id="field">A field in an existing response</h2>
+<p><strong>Goal</strong>: return a column that exists but isn't exposed (e.g. <code>payload_hash</code> in <code>StoredInstrument</code>). <strong>Files</strong>: schemas, repository.</p>
+<ol>
+  <li><strong>Test first</strong>: in the API test, expect the field in the body; in the integration test, expect the stored value.</li>
+  <li>Add it to the response schema: <code>payload_hash: str | None</code>. Adding an optional field is backwards compatible; removing or renaming one is not.</li>
+  <li>Add the column to the repository's <code>select(...)</code>. Nothing else changes: <code>StoredInstrument(**row)</code> picks it up.</li>
+  <li>Update the example in <a href="api.html">API reference</a>.</li>
+</ol>
+
+<h2 id="patch">A partial update (PATCH)</h2>
+<p><strong>Goal</strong>: correct one stored price: <code>PATCH /prices/{source}/{isin}/{price_date}</code> with <code>{"price": "101.3"}</code>. Overwriting stored data is a deliberate act here, so it is logged as a warning. <strong>Files</strong>: schemas, errors, repository, service, router.</p>
+<pre><code># schemas.py: only changeable fields, all optional, at least one required
+class PriceCorrection(BaseModel):
+    price: Decimal | None = Field(default=None, gt=0, max_digits=18, decimal_places=6)
+    currency: str | None = Field(default=None, pattern=r"^[A-Z]{3}$")
+
+    @model_validator(mode="after")
+    def something_to_change(self):
+        if not self.model_fields_set:
+            raise ValueError("give at least one field to change")
+        # Optional means "may be left out", not "may be null": both columns
+        # are NOT NULL.
+        if any(getattr(self, name) is None for name in self.model_fields_set):
+            raise ValueError("fields can't be set to null")
+        return self
+
+# repository.py: UPDATE ... RETURNING gives the new state in one round trip
+def update_price(conn: Connection, source: str, isin: str, price_date: date,
+                 changes: dict) -&gt; RowMapping | None:
+    stmt = (
+        update(Price)
+        .where(Price.source == source, Price.isin == isin, Price.price_date == price_date)
+        .values(**changes)
+        .returning(Price.isin, Price.source, Price.price_date, Price.price,
+                   Price.currency, Price.received_at)
+    )
+    return conn.execute(stmt).mappings().one_or_none()
+
+# service.py
+def correct_price(self, source: str, isin: str, price_date: date,
+                  correction: PriceCorrection) -&gt; StoredPrice:
+    """A deliberate, logged overwrite. Raises PriceNotFound."""
+    # exclude_unset: only the fields the client actually sent.
+    changes = correction.model_dump(exclude_unset=True)
+    with self._engine.begin() as conn:
+        row = repository.update_price(conn, source, isin, price_date, changes)
+    if row is None:
+        raise PriceNotFound(source, isin, price_date)
+    log.warning("Price corrected: source=%s isin=%s date=%s changes=%s",
+                source, isin, price_date, changes)
+    return StoredPrice(**row)
+
+# router.py
+@router.patch("/{source}/{isin}/{price_date}", response_model=StoredPrice)
+def correct_price(source: str, isin: str, price_date: date,
+                  correction: PriceCorrection, service: PriceServiceDep) -&gt; StoredPrice:
+    try:
+        return service.correct_price(source, isin, price_date, correction)
+    except PriceNotFound as exc:
+        raise HTTPException(status_code=404, detail=str(exc))</code></pre>
+<pre><code>PATCH .../AU0000ACGB02/2026-11-27  {"price": "101.3"}  -&gt; 200 {..., "price": "101.300000", ...}
+PATCH .../AU0000ACGB02/2026-11-27  {"currency": "USD"}  -&gt; 200 {..., "price": "101.250000", "currency": "USD", ...}
+PATCH .../AU0000ACGB02/2026-11-27  {}                  -&gt; 422 "Value error, give at least one field to change"
+PATCH .../AU0000ACGB02/2026-11-27  {"price": null}     -&gt; 422 "Value error, fields can't be set to null"
+PATCH .../AU0000ACGB02/2026-11-28  {"price": "1"}      -&gt; 404 {"detail": "No price: source=VENDOR_A isin=AU0000ACGB02 date=2026-11-28"}</code></pre>
+<ul>
+  <li><strong><code>model_dump(exclude_unset=True)</code></strong> is the key to PATCH: it contains only the fields the client sent, so the others are left alone.</li>
+  <li><strong>"Not sent" and "sent as null" are different.</strong> <code>Decimal | None = None</code> makes the field optional but also accepts an explicit <code>null</code>, which would reach a <code>NOT NULL</code> column and fail as a 500. The second check in the validator turns that into a 422.</li>
+  <li><code>price_date: date</code> in the path is converted and validated like a query parameter.</li>
+  <li><strong>Tests</strong>: unit (empty body rejected), API (404 mapping, arguments), integration (only sent fields change).</li>
+</ul>
+
+<h2 id="delete">A delete</h2>
+<p><strong>Goal</strong>: <code>DELETE /instruments/{source}/{isin}</code> → 204, or 404 if absent. Think twice first: this project's rule is that raw data is the source of truth and is never silently dropped. Often a status column ("withdrawn") or an audit table is the better design.</p>
+<pre><code># repository.py
+def delete_instrument(conn: Connection, source: str, isin: str) -&gt; bool:
+    """Delete one row. Return False if there was none."""
+    stmt = delete(InstrumentSource).where(
+        InstrumentSource.source == source, InstrumentSource.isin == isin
+    )
+    return conn.execute(stmt).rowcount == 1
+
+# service.py
+def delete_instrument(self, source: str, isin: str) -&gt; None:
+    """Raises InstrumentNotFound if there is no such row."""
+    with self._engine.begin() as conn:
+        if not repository.delete_instrument(conn, source, isin):
+            raise InstrumentNotFound(source, isin)
+    log.info("Instrument deleted: source=%s isin=%s", source, isin)
+
+# router.py
+@router.delete("/instruments/{source}/{isin}", status_code=status.HTTP_204_NO_CONTENT)
+def delete_instrument(source: str, isin: str,
+                      service: Annotated[InstrumentService, Depends(get_instrument_service)]) -&gt; Response:
+    try:
+        service.delete_instrument(source, isin)
+    except InstrumentNotFound as exc:
+        raise HTTPException(status_code=404, detail=str(exc))
+    return Response(status_code=status.HTTP_204_NO_CONTENT)</code></pre>
+<pre><code>DELETE /instruments/VENDOR_A/AU0000ACGB01   -&gt; 204 (empty body)
+DELETE /instruments/VENDOR_A/AU0000ACGB01   -&gt; 404 {"detail": "Instrument not found: source=VENDOR_A isin=AU0000ACGB01"}</code></pre>
+<p>A 204 has no body, so the endpoint returns an empty <code>Response</code>. If the deleted row is referenced by foreign keys, the constraint's <code>ondelete</code> decides what happens (<a href="sqlalchemy.html#models">SQLAlchemy</a>).</p>
+
+<h2 id="column">A column</h2>
+<ol>
+  <li>Test first, if behaviour changes.</li>
+  <li>Add the attribute to the model: <code>maturity: Mapped[date | None] = mapped_column(Date)</code>.</li>
+  <li><code>alembic revision --autogenerate -m "add maturity"</code>, review, <code>upgrade</code> / <code>downgrade -1</code> / <code>upgrade</code>, <code>alembic check</code>.</li>
+  <li><code>make docs</code> (the ER diagram test fails until you do).</li>
+</ol>
+<p>Adding a <code>NOT NULL</code> column to a table with rows needs a default or a backfill: <a href="migrations.html">Migrations</a> explains both.</p>
+
+<h2 id="index">An index</h2>
+<p>Add an index when a real query filters, joins or sorts on columns that no unique constraint already leads with. Declare it on the model so autogenerate sees it:</p>
+<pre><code>__table_args__ = (
+    UniqueConstraint("isin", "source", "price_date"),
+    Index(None, "price_date"),          # named ix_price_price_date by the convention
+)</code></pre>
+<p>Autogenerate drafts <code>op.create_index(...)</code>. A plain <code>CREATE INDEX</code> blocks writes to the table while it builds; on a large, busy table build it concurrently, which can't run inside a transaction:</p>
+<pre><code>def upgrade() -&gt; None:
+    with op.get_context().autocommit_block():
+        op.create_index(op.f("ix_price_price_date"), "price", ["price_date"],
+                        postgresql_concurrently=True)
+
+
+def downgrade() -&gt; None:
+    with op.get_context().autocommit_block():
+        op.drop_index(op.f("ix_price_price_date"), table_name="price",
+                      postgresql_concurrently=True)</code></pre>
+<p>Verified: upgrade, <code>alembic check</code> clean, downgrade and upgrade again. <code>autocommit_block()</code> ends Alembic's transaction for that block, so if the build fails it leaves an invalid index to drop by hand; keep such migrations to that one operation.</p>
+<p>Check that it is used with <code>EXPLAIN ANALYZE</code> on the real query.</p>
+
+<h2 id="setting">A setting</h2>
+<p><strong>Goal</strong>: a configurable value, e.g. the largest page size. <strong>Files</strong>: <code>app/core/config.py</code>, <code>docker-compose.yml</code> if it differs from the default, docs.</p>
+<pre><code># app/core/config.py
+class Settings(BaseSettings):
+    ...
+    # Largest page a list endpoint returns.
+    max_page_size: int = Field(default=500, ge=1)
+
+# wherever it is needed (service, dependency):
+get_settings().max_page_size</code></pre>
+<pre><code># tests/unit/test_config.py: settings are cached, so clear around each test
+@pytest.fixture
+def settings_env(monkeypatch):
+    get_settings.cache_clear()
+    yield monkeypatch
+    get_settings.cache_clear()
+
+def test_max_page_size_from_env(settings_env):
+    settings_env.setenv("MAX_PAGE_SIZE", "50")
+    assert get_settings().max_page_size == 50
+
+def test_max_page_size_default(settings_env):
+    settings_env.delenv("MAX_PAGE_SIZE", raising=False)
+    assert get_settings().max_page_size == 500</code></pre>
+<ul>
+  <li>Give it a sensible default unless the app can't run without it (like <code>DATABASE_URL</code>); then leave the default off so a missing value fails at start-up.</li>
+  <li>Constrain it (<code>ge=1</code>): a bad value fails at start-up, not on a request.</li>
+  <li>Document it in the configuration table on <a href="bootstrap.html">Bootstrap</a>. Secrets use <code>SecretStr</code> and never get a default.</li>
+</ul>
+
+<h2 id="handler">One exception handler for many errors</h2>
+<p>When the same <code>except X: raise HTTPException(...)</code> appears in many endpoints, give domain errors a small hierarchy and map it once:</p>
+<pre><code># app/core/errors.py: shared by every feature, imports nothing from them
+class DomainError(Exception):
+    """Base for business errors. Subclasses say which kind."""
+
+class NotFound(DomainError): ...
+class Conflict(DomainError): ...
+
+# app/instrument/errors.py
+class InstrumentNotFound(NotFound): ...
+
+# app/main.py
+STATUS = {NotFound: 404, Conflict: 409}
+
+@app.exception_handler(DomainError)
+def domain_error_handler(request: Request, exc: DomainError) -&gt; JSONResponse:
+    status = next(code for cls, code in STATUS.items() if isinstance(exc, cls))
+    return JSONResponse(status_code=status, content={"detail": str(exc)})</code></pre>
+<pre><code>raise NotFound("no such thing")   -&gt; 404 {"detail": "no such thing"}
+raise Conflict("already there")   -&gt; 409 {"detail": "already there"}</code></pre>
+<p>The routers then lose their <code>try/except</code> blocks. Keep the existing API tests: they prove the mapping still holds. Until there are several features with the same error kinds, the explicit mapping in each router (as today) is simpler.</p>
+
+<h2 id="middleware">A middleware</h2>
+<ol>
+  <li>Test first: an API test that checks the effect on a response (a header, a log line with <code>caplog</code>).</li>
+  <li>Create <code>app/core/middleware.py</code> with a pure ASGI class (the request-id example on <a href="middleware.html">Middleware</a> is complete).</li>
+  <li>Register it in <code>app/main.py</code>: <code>app.add_middleware(RequestIdMiddleware)</code>. The last one added runs first.</li>
+  <li>Document it on <a href="bootstrap.html">Bootstrap</a> (start-up) and <a href="request-lifecycle.html">Request lifecycle</a>.</li>
+</ol>
+
+<h2 id="job">A command-line job reusing a service</h2>
+<p><strong>Goal</strong>: run an ingest without HTTP, from a scheduler or by hand. The growth rule: a thin <code>jobs.py</code> in the feature calling the same service.</p>
+<pre><code>"""Command-line entry point: ingest a file without HTTP.
+
+    python -m app.instrument.jobs /data/bonds.jsonl VENDOR_A
+"""
+
+import argparse
+import sys
+
+from app.core.logging import setup_logging
+from app.db.engine import get_engine
+from app.instrument.errors import DuplicateInstrument, InputFileNotFound
+from app.instrument.service import InstrumentService
+
+
+def main(argv: list[str] | None = None) -&gt; int:
+    parser = argparse.ArgumentParser(description="Ingest a JSONL file of instruments.")
+    parser.add_argument("file_path")
+    parser.add_argument("source")
+    args = parser.parse_args(argv)
+
+    setup_logging()
+    # The same service the API uses: only the entry point differs.
+    service = InstrumentService(get_engine())
+    try:
+        result = service.ingest_file(args.file_path, args.source)
+    except (InputFileNotFound, DuplicateInstrument) as exc:
+        # Domain errors become an exit code here, as they become a status
+        # code in the router.
+        print(f"error: {exc}", file=sys.stderr)
+        return 1
+    print(result.model_dump_json())
+    return 0
+
+
+if __name__ == "__main__":
+    sys.exit(main())</code></pre>
+<pre><code>$ docker compose run --rm api python -m app.instrument.jobs /data/bonds.jsonl VENDOR_A
+... INFO    app.instrument.service: Ingest started: file=/data/bonds.jsonl source=VENDOR_A
+... INFO    app.instrument.service: Ingest finished: {'lines_read': 10, 'rows_inserted': 10, 'lines_failed': 0}
+{"lines_read":10,"rows_inserted":10,"lines_failed":0}                       (exit code 0)
+
+$ # again: the same domain error as the API's 409
+error: duplicate key value violates unique constraint "uq_instrument_source_isin_source" ...   (exit code 1)</code></pre>
+<p>Notice what didn't change: the service. That is the payoff of keeping HTTP out of it. Test <code>main([...])</code> directly in an integration test: it takes <code>argv</code> as a list and returns the exit code.</p>
+
+      <footer class="pager">
+        <a href="layers.html">← Writing each layer</a>
+        <a href="tutorial.html">Tutorial: a new feature →</a>
+      </footer>
+    </main>
+  </div>
+</body>
+</html>

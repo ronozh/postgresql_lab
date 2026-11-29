@@ -1,0 +1,254 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>Writing each layer · postgresql_lab</title>
+  <link rel="stylesheet" href="assets/style.css">
+</head>
+<body>
+  <header class="top">
+    <a class="brand" href="index.html">postgresql_lab</a>
+    <span class="tag">project documentation · opens offline</span>
+  </header>
+  <div class="layout">
+    <nav class="side" aria-label="Pages">
+      <ol>
+      <li class="part">Start here</li>
+      <li><a href="index.html">Overview and course map</a></li>
+      <li><a href="big-picture.html">The big picture</a></li>
+      <li class="part">Foundations</li>
+      <li><a href="python.html">Python you will meet</a></li>
+      <li><a href="uvicorn.html">uvicorn and ASGI</a></li>
+      <li><a href="fastapi.html">FastAPI</a></li>
+      <li><a href="pydantic.html">Pydantic</a></li>
+      <li><a href="dependency-injection.html">Dependency injection</a></li>
+      <li><a href="middleware.html">Middleware</a></li>
+      <li><a href="logging.html">Logging</a></li>
+      <li><a href="sqlalchemy.html">SQLAlchemy and models</a></li>
+      <li class="part">This codebase</li>
+      <li><a href="structure.html">Code structure</a></li>
+      <li><a href="bootstrap.html">Bootstrap and entry point</a></li>
+      <li><a href="walkthrough.html">Code walkthrough</a></li>
+      <li><a href="request-lifecycle.html">Request lifecycle</a></li>
+      <li><a href="data-model.html">Data model</a></li>
+      <li><a href="api.html">API reference</a></li>
+      <li class="part">Building</li>
+      <li><a href="layers.html" class="current" aria-current="page">Writing each layer</a></li>
+      <li><a href="recipes.html">Recipes</a></li>
+      <li><a href="tutorial.html">Tutorial: a new feature</a></li>
+      <li><a href="migrations.html">Migrations</a></li>
+      <li><a href="testing.html">Testing</a></li>
+      <li><a href="tdd.html">TDD workflow</a></li>
+      <li class="part">Reference</li>
+      <li><a href="glossary.html">Glossary</a></li>
+      </ol>
+    </nav>
+    <main>
+<h1>Writing each layer</h1>
+<p class="lead">The rules for every kind of file in a feature: what it does, what it must not do, the shape of its code, and the smells that mean something is in the wrong place. Use this page when writing new code and when reviewing it.</p>
+
+<div class="learn"><strong>You will learn</strong>
+<ul>
+  <li>Which layer owns each concern: validation, business rules, transactions, SQL, HTTP status, logging.</li>
+  <li>A template and the rules for schemas, router, service, repository, errors and models.</li>
+  <li>Naming conventions, HTTP design rules, and a review checklist.</li>
+</ul></div>
+
+<h2>Who owns what</h2>
+<table>
+  <tr><th>Concern</th><th>schemas</th><th>router</th><th>service</th><th>repository</th><th>models</th></tr>
+  <tr><td>Shape and type of input (422)</td><td><strong>✓</strong></td><td></td><td></td><td></td><td></td></tr>
+  <tr><td>HTTP: paths, methods, status codes</td><td></td><td><strong>✓</strong></td><td></td><td></td><td></td></tr>
+  <tr><td>Domain error → status code</td><td></td><td><strong>✓</strong></td><td></td><td></td><td></td></tr>
+  <tr><td>Business rules and flow</td><td></td><td></td><td><strong>✓</strong></td><td></td><td></td></tr>
+  <tr><td>Opening, committing a transaction</td><td></td><td></td><td><strong>✓</strong></td><td></td><td></td></tr>
+  <tr><td>Raising domain errors</td><td></td><td></td><td><strong>✓</strong></td><td></td><td></td></tr>
+  <tr><td>Business log lines</td><td></td><td></td><td><strong>✓</strong></td><td></td><td></td></tr>
+  <tr><td>SQL statements</td><td></td><td></td><td></td><td><strong>✓</strong></td><td></td></tr>
+  <tr><td>Table structure, constraints</td><td></td><td></td><td></td><td></td><td><strong>✓</strong></td></tr>
+  <tr><td>Rules the database must enforce (uniqueness, positive price)</td><td></td><td></td><td></td><td></td><td><strong>✓</strong> (constraint)</td></tr>
+</table>
+<p>One owner per concern is what keeps changes local: a new status code touches only the router, a faster insert only the repository, a new business rule only the service.</p>
+
+<h2>schemas.py</h2>
+<ul>
+  <li><strong>Does</strong>: declare what crosses the boundary (request bodies, query models, responses, service results), with types and constraints.</li>
+  <li><strong>Doesn't</strong>: I/O, database lookups, business decisions.</li>
+  <li><strong>Rules</strong>: separate in/out models; precise types (<code>Decimal</code>, <code>date</code>, <code>Literal</code>); constraints in <code>Field</code>; cross-field rules in a <code>model_validator</code>; never reuse a table model. More in <a href="pydantic.html">Pydantic</a>.</li>
+</ul>
+
+<h2>router.py</h2>
+<pre><code>router = APIRouter(prefix="/things", tags=["thing"])
+
+
+def get_thing_service() -&gt; ThingService:
+    return ThingService(get_engine())
+
+
+ThingServiceDep = Annotated[ThingService, Depends(get_thing_service)]
+
+
+@router.get("/{key}", response_model=StoredThing)
+def get_thing(key: str, service: ThingServiceDep) -&gt; StoredThing:
+    try:
+        return service.get_thing(key)
+    except ThingNotFound as exc:
+        raise HTTPException(status_code=404, detail=str(exc))</code></pre>
+<ul>
+  <li><strong>Does</strong>: declare the route, receive validated input, call <strong>one</strong> service method, map domain errors to status codes, return the result.</li>
+  <li><strong>Doesn't</strong>: SQL, transactions, business <code>if</code>s, loops over data, logging (the service logs).</li>
+  <li><strong>Rules</strong>: plain <code>def</code>; service via <code>Depends</code>; a <code>response_model</code> on every route; <code>status_code=201</code> for creates and 204 for deletes; catch only the domain errors this endpoint can get. Anything else propagates and becomes a 500.</li>
+  <li><strong>Size check</strong>: if an endpoint body is longer than about ten lines, something in it belongs in the service.</li>
+</ul>
+
+<h2>service.py</h2>
+<pre><code>log = logging.getLogger(__name__)
+
+
+class ThingService:
+    def __init__(self, engine: Engine):
+        self._engine = engine
+
+    def add_things(self, batch: ThingBatch) -&gt; ThingResult:
+        log.info("Add things: source=%s rows=%d", batch.source, len(batch.items))
+        rows = prepare(batch)                       # pure work first, outside the transaction
+        with self._engine.begin() as conn:          # one business action = one transaction
+            inserted = repository.insert_things(conn, rows)
+        result = ThingResult(received=len(rows), inserted=inserted)
+        log.info("Add things finished: %s", result.model_dump())
+        return result
+
+    def get_thing(self, key: str) -&gt; StoredThing:
+        with self._engine.connect() as conn:        # read: nothing to commit
+            row = repository.get_thing(conn, key)
+        if row is None:
+            raise ThingNotFound(key)
+        return StoredThing(**row)</code></pre>
+<ul>
+  <li><strong>Does</strong>: the business flow; decides what happens and in which transaction; turns technical errors into domain errors; logs business events.</li>
+  <li><strong>Doesn't</strong>: HTTP (<code>HTTPException</code>, status codes, <code>Request</code>), SQL text or statements, <code>Depends</code>.</li>
+  <li><strong>Rules</strong>:
+    <ul>
+      <li>Collaborators come in through <code>__init__</code> (the engine), so tests can pass a test engine.</li>
+      <li>One public method per business action; it opens <strong>one</strong> transaction with <code>engine.begin()</code> (writes) or <code>engine.connect()</code> (reads).</li>
+      <li>Do slow work (file reading, parsing, calling other services) <em>before</em> or <em>after</em> the transaction, never inside it.</li>
+      <li>Return schema objects, not rows; raise domain errors, not <code>None</code>, for business outcomes like "not found".</li>
+      <li>Catch narrowly (<code>IntegrityError</code> + SQLSTATE), and re-raise what you don't understand.</li>
+      <li>Usable from a CLI or job unchanged; that is the test of a good service (see <a href="recipes.html#job">the job recipe</a>).</li>
+    </ul></li>
+</ul>
+
+<h3>Several features in one action</h3>
+<p>When one business action spans features, the service that owns the action opens the transaction and passes the same connection to the other feature's repository functions:</p>
+<pre><code>with self._engine.begin() as conn:
+    instrument_repository.insert_instruments(conn, rows, source)   # other feature
+    repository.insert_prices(conn, source, price_rows)             # this feature
+# both committed together, or neither</code></pre>
+<p>Call another feature only through its <strong>service or repository functions</strong>, never its reader, router or schemas. When a read is enough, the price tutorial shows the pattern (<a href="tutorial.html">Tutorial</a>, step 5).</p>
+
+<h2>repository.py</h2>
+<pre><code>def get_thing(conn: Connection, key: str) -&gt; RowMapping | None:
+    """One stored thing, or None."""
+    query = select(Thing.key, Thing.value, Thing.received_at).where(Thing.key == key)
+    return conn.execute(query).mappings().one_or_none()
+
+
+def insert_things(conn: Connection, rows: list[dict]) -&gt; int:
+    """Insert rows. Return how many."""
+    if not rows:
+        return 0
+    conn.execute(insert(Thing), rows)
+    return len(rows)</code></pre>
+<ul>
+  <li><strong>Does</strong>: build and run statements on the connection it is given; return plain data (rows, counts, ids).</li>
+  <li><strong>Doesn't</strong>: open connections, commit or roll back, raise domain errors, log, know about HTTP or schemas.</li>
+  <li><strong>Rules</strong>: module-level functions, <code>conn</code> first; one function per query, named for what it returns or does (<code>get_</code>, <code>list_</code>, <code>insert_</code>, <code>update_</code>, <code>delete_</code>); select explicit columns; read results inside the function; strict result methods (<code>one_or_none</code>, <code>scalar_one</code>). Cookbook: <a href="sqlalchemy.html">SQLAlchemy</a>.</li>
+  <li>It is the <strong>only</strong> place to change when the storage strategy changes (bulk insert vs <code>ON CONFLICT</code> vs <code>COPY</code>).</li>
+</ul>
+
+<h2>errors.py</h2>
+<pre><code>class ThingNotFound(Exception):
+    def __init__(self, key: str):
+        super().__init__(f"Thing not found: key={key}")
+        self.key = key</code></pre>
+<ul>
+  <li>One class per business situation the caller may want to handle differently. Named for the situation (<code>InstrumentNotFound</code>, <code>DuplicateInstrument</code>), not the status code.</li>
+  <li>The message carries the identifiers; it becomes the <code>detail</code> clients see, so no internal secrets in it.</li>
+  <li>When the same kinds of error repeat across features, introduce base classes (<code>NotFound</code>, <code>Conflict</code>) and one exception handler (<a href="recipes.html#handler">recipe</a>).</li>
+</ul>
+
+<h2>Models and readers</h2>
+<ul>
+  <li><strong>Models</strong> (<code>app/db/models/&lt;domain&gt;.py</code>) describe tables only; see the <a href="sqlalchemy.html#models">model file checklist</a>.</li>
+  <li><strong>Readers / parsers</strong> are pure functions from input to data: no database, no HTTP. They report bad input (line numbers) instead of failing the whole file. When there is one per vendor, <code>reader.py</code> becomes a <code>parsers/</code> folder with a registry keyed by vendor (growth rules in <a href="structure.html">Code structure</a>).</li>
+</ul>
+
+<h2>Naming conventions</h2>
+<table>
+  <tr><th>Thing</th><th>Convention</th><th>Examples</th></tr>
+  <tr><td>Feature folder</td><td>singular noun</td><td><code>app/instrument/</code>, <code>app/price/</code></td></tr>
+  <tr><td>Table / model</td><td>singular snake_case table, CamelCase class</td><td><code>instrument_source</code> / <code>InstrumentSource</code></td></tr>
+  <tr><td>Request schema</td><td><code>XxxRequest</code>, <code>XxxIn</code>, <code>XxxBatch</code>, <code>XxxFilter</code></td><td><code>IngestRequest</code>, <code>PriceIn</code>, <code>PriceFilter</code></td></tr>
+  <tr><td>Response schema</td><td><code>StoredXxx</code>, <code>XxxResult</code>, <code>XxxPage</code></td><td><code>StoredInstrument</code>, <code>IngestResult</code></td></tr>
+  <tr><td>Service</td><td><code>XxxService</code>, methods are business verbs</td><td><code>ingest_file</code>, <code>add_prices</code>, <code>get_instrument</code></td></tr>
+  <tr><td>Repository functions</td><td>SQL verbs</td><td><code>insert_instruments</code>, <code>get_instrument</code>, <code>list_prices</code></td></tr>
+  <tr><td>Dependency provider</td><td><code>get_xxx_service</code>, alias <code>XxxServiceDep</code></td><td><code>get_instrument_service</code></td></tr>
+  <tr><td>Domain error</td><td>the situation</td><td><code>InstrumentNotFound</code>, <code>DuplicateInstrument</code></td></tr>
+  <tr><td>Tests</td><td><code>test_&lt;behaviour&gt;</code>, as a sentence</td><td><code>test_second_ingest_same_source_is_rejected_and_rolled_back</code></td></tr>
+</table>
+
+<h2>HTTP design rules</h2>
+<ul>
+  <li><strong>Paths are nouns</strong>, plural for collections: <code>/prices</code>, <code>/instruments/{source}/{isin}</code>. The method is the verb.</li>
+  <li><strong>Identity in the path, options in the query</strong>: <code>/prices/{source}/{isin}?from_date=…&amp;limit=…</code>.</li>
+  <li><strong>Status codes</strong>:
+    <table>
+      <tr><th>Code</th><th>When</th></tr>
+      <tr><td>200</td><td>read, or update returning the new state</td></tr>
+      <tr><td>201</td><td>created something</td></tr>
+      <tr><td>204</td><td>done, nothing to return (delete)</td></tr>
+      <tr><td>404</td><td>the addressed thing doesn't exist (or a file it names)</td></tr>
+      <tr><td>409</td><td>the request is valid but conflicts with stored state (duplicate)</td></tr>
+      <tr><td>422</td><td>input fails validation (FastAPI does this for you)</td></tr>
+      <tr><td>500</td><td>a bug: never raised on purpose</td></tr>
+      <tr><td>503</td><td>a dependency (the database) is unavailable</td></tr>
+    </table></li>
+  <li><strong>Collections</strong>: an empty result is <code>200 []</code>, not 404. 404 is for a parent that doesn't exist. Lists are bounded (<code>limit</code> with a maximum) and ordered deterministically.</li>
+  <li><strong>Errors</strong> keep FastAPI's shape, <code>{"detail": ...}</code>, everywhere.</li>
+  <li><strong>Repeatable writes</strong>: say what a repeat does (409 for ingest, "skipped" for prices) and test it.</li>
+</ul>
+
+<h2>Smells, and where the code belongs</h2>
+<table>
+  <tr><th>You see</th><th>Problem</th><th>Move it to</th></tr>
+  <tr><td><code>HTTPException</code> in a service</td><td>Business code tied to HTTP</td><td>Domain error in <code>errors.py</code>, mapped in the router</td></tr>
+  <tr><td><code>select(...)</code> or <code>conn.execute</code> in a router or service</td><td>SQL outside the repository</td><td>A repository function</td></tr>
+  <tr><td><code>conn.commit()</code> or <code>engine.begin()</code> in a repository</td><td>Repository owns the transaction</td><td>The service's <code>with engine.begin()</code></td></tr>
+  <tr><td>An <code>if</code> on business data in an endpoint</td><td>Business rule in the HTTP layer</td><td>The service</td></tr>
+  <tr><td><code>if not x: raise HTTPException(400)</code> on input</td><td>Hand-written validation</td><td>A constraint in the schema</td></tr>
+  <tr><td>A table model returned as a response</td><td>API coupled to the schema</td><td>A response schema</td></tr>
+  <tr><td><code>except Exception</code> in business code</td><td>Hides bugs</td><td>Catch the specific error</td></tr>
+  <tr><td>Reading a file inside <code>engine.begin()</code></td><td>Holds a connection during slow I/O</td><td>Before the transaction</td></tr>
+  <tr><td>Importing another feature's reader or router</td><td>Breaks the cross-feature rule</td><td>Its service or repository functions</td></tr>
+</table>
+
+<h2>Review checklist</h2>
+<ol>
+  <li>Tests first, at the lowest level that can express each behaviour; the whole suite green (<a href="tdd.html">TDD</a>).</li>
+  <li>Each concern in the layer that owns it (table above).</li>
+  <li>One transaction per business action, opened in the service, nothing slow inside it.</li>
+  <li>Every route has a <code>response_model</code> and the right status code; every domain error it can get is mapped and tested.</li>
+  <li>New table: model in <code>app/db/models/</code>, imported in <code>__init__.py</code>; reviewed migration; <code>alembic check</code> clean; <code>make docs</code>.</li>
+  <li>Logs: business events at INFO with identifiers, no secrets, nothing logged twice.</li>
+  <li>Comments explain why, not what. Docs and <code>CLAUDE.md</code> updated if structure, endpoints or workflow changed.</li>
+</ol>
+
+      <footer class="pager">
+        <a href="api.html">← API reference</a>
+        <a href="recipes.html">Recipes →</a>
+      </footer>
+    </main>
+  </div>
+</body>
+</html>

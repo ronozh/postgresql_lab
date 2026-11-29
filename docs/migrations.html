@@ -34,6 +34,9 @@
       <li><a href="data-model.html">Data model</a></li>
       <li><a href="api.html">API reference</a></li>
       <li class="part">Building</li>
+      <li><a href="layers.html">Writing each layer</a></li>
+      <li><a href="recipes.html">Recipes</a></li>
+      <li><a href="tutorial.html">Tutorial: a new feature</a></li>
       <li><a href="migrations.html" class="current" aria-current="page">Migrations</a></li>
       <li><a href="testing.html">Testing</a></li>
       <li><a href="tdd.html">TDD workflow</a></li>
@@ -145,7 +148,7 @@ docker compose run --rm -v "$PWD:/code" api alembic check   # "No new upgrade op
 <p><code>scripts/entrypoint.sh</code> runs <code>alembic upgrade head</code> before uvicorn. That is fine for one container. With several replicas, each would try to migrate at the same moment; instead, run the migration <strong>once, as a separate job</strong> (a CI/CD step or one-off task) before rolling out the new app version.</p>
 
       <footer class="pager">
-        <a href="api.html">← API reference</a>
+        <a href="tutorial.html">← Tutorial: a new feature</a>
         <a href="testing.html">Testing →</a>
       </footer>
     </main>

@@ -1,0 +1,786 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>Tutorial: a new feature · postgresql_lab</title>
+  <link rel="stylesheet" href="assets/style.css">
+</head>
+<body>
+  <header class="top">
+    <a class="brand" href="index.html">postgresql_lab</a>
+    <span class="tag">project documentation · opens offline</span>
+  </header>
+  <div class="layout">
+    <nav class="side" aria-label="Pages">
+      <ol>
+      <li class="part">Start here</li>
+      <li><a href="index.html">Overview and course map</a></li>
+      <li><a href="big-picture.html">The big picture</a></li>
+      <li class="part">Foundations</li>
+      <li><a href="python.html">Python you will meet</a></li>
+      <li><a href="uvicorn.html">uvicorn and ASGI</a></li>
+      <li><a href="fastapi.html">FastAPI</a></li>
+      <li><a href="pydantic.html">Pydantic</a></li>
+      <li><a href="dependency-injection.html">Dependency injection</a></li>
+      <li><a href="middleware.html">Middleware</a></li>
+      <li><a href="logging.html">Logging</a></li>
+      <li><a href="sqlalchemy.html">SQLAlchemy and models</a></li>
+      <li class="part">This codebase</li>
+      <li><a href="structure.html">Code structure</a></li>
+      <li><a href="bootstrap.html">Bootstrap and entry point</a></li>
+      <li><a href="walkthrough.html">Code walkthrough</a></li>
+      <li><a href="request-lifecycle.html">Request lifecycle</a></li>
+      <li><a href="data-model.html">Data model</a></li>
+      <li><a href="api.html">API reference</a></li>
+      <li class="part">Building</li>
+      <li><a href="layers.html">Writing each layer</a></li>
+      <li><a href="recipes.html">Recipes</a></li>
+      <li><a href="tutorial.html" class="current" aria-current="page">Tutorial: a new feature</a></li>
+      <li><a href="migrations.html">Migrations</a></li>
+      <li><a href="testing.html">Testing</a></li>
+      <li><a href="tdd.html">TDD workflow</a></li>
+      <li class="part">Reference</li>
+      <li><a href="glossary.html">Glossary</a></li>
+      </ol>
+    </nav>
+    <main>
+<h1>Tutorial: a new feature, end to end</h1>
+<p class="lead">We add a <code>price</code> feature: vendors send end-of-day prices, and clients read an instrument's price history back. Every layer gets built, test first: table, migration, schemas, router, service, repository, tests at all three levels, and the docs. All the code below was written and run in this order against this repository. The outputs are real.</p>
+
+<div class="learn"><strong>You will practise</strong>
+<ul>
+  <li>Designing the contract before writing code: identity, duplicates, status codes.</li>
+  <li>Adding a table and migration with the guard tests catching every forgotten step.</li>
+  <li>Writing each layer to the rules in <a href="layers.html">Writing each layer</a>, and red → green at each level (<a href="tdd.html">TDD</a>).</li>
+  <li>New techniques: a list response, optional query filters as a Pydantic model, <code>INSERT … ON CONFLICT DO NOTHING</code>, <code>Decimal</code> money, a cross-feature read.</li>
+</ul></div>
+<div class="note">The price feature isn't in the repository; this page is the recipe for building it. Follow along on a branch and you will end up with exactly this code and a green suite of 45 tests. Here it was built in a scratch worktree and then thrown away.</div>
+
+<h2>Step 0: design the contract</h2>
+<p>Before any code, answer the questions that decide the shape of everything else:</p>
+<table>
+  <tr><th>Question</th><th>Decision</th><th>Consequence</th></tr>
+  <tr><td>What identifies one price?</td><td>One per instrument, vendor and day: <code>(isin, source, price_date)</code></td><td>A unique constraint on those three columns.</td></tr>
+  <tr><td>What if a vendor resends a known price?</td><td>Keep the stored one; never overwrite silently. Report it.</td><td><code>ON CONFLICT DO NOTHING</code>, and a <code>rows_skipped</code> count in the response.</td></tr>
+  <tr><td>Money type?</td><td>Exact decimal</td><td><code>Numeric(18, 6)</code> column, <code>Decimal</code> in Python, a string in JSON.</td></tr>
+  <tr><td>Prices for an instrument we don't know yet?</td><td>Store them anyway: raw data is the source of truth</td><td>No foreign key.</td></tr>
+  <tr><td>Reading prices for an unknown instrument?</td><td>404, not an empty list</td><td>An empty list would hide a typo in the URL. A cross-feature read of <code>instrument_source</code>.</td></tr>
+  <tr><td>How do clients filter?</td><td>Optional date range and a limit, newest first</td><td>Query parameters, validated together (<code>to_date</code> ≥ <code>from_date</code>).</td></tr>
+</table>
+<p>The resulting API:</p>
+<table>
+  <tr><th>Request</th><th>Success</th><th>Errors</th></tr>
+  <tr><td><code>POST /prices</code> with <code>{"source": "VENDOR_A", "prices": [{"isin", "price_date", "price", "currency"}, ...]}</code></td><td>201 <code>{"rows_received", "rows_inserted", "rows_skipped"}</code></td><td>422 invalid body</td></tr>
+  <tr><td><code>GET /prices/{source}/{isin}?from_date=&amp;to_date=&amp;limit=</code></td><td>200, list of prices, newest first</td><td>404 unknown instrument; 422 bad filters</td></tr>
+</table>
+
+<h2>Step 1: the table</h2>
+<p>A new domain gets a new module in <code>app/db/models/</code> (<a href="sqlalchemy.html#models">how to write a model file</a>):</p>
+<p class="file"><code>app/db/models/price.py</code></p>
+<pre class="listing"><code><span class="ln"> 1</span>  &quot;&quot;&quot;Tables for the price domain: end-of-day prices as each vendor sent them.&quot;&quot;&quot;
+<span class="ln"> 2</span>
+<span class="ln"> 3</span>  from datetime import date, datetime
+<span class="ln"> 4</span>  from decimal import Decimal
+<span class="ln"> 5</span>
+<span class="ln"> 6</span>  from sqlalchemy import (
+<span class="ln"> 7</span>      BigInteger,
+<span class="ln"> 8</span>      CheckConstraint,
+<span class="ln"> 9</span>      Date,
+<span class="ln">10</span>      DateTime,
+<span class="ln">11</span>      Identity,
+<span class="ln">12</span>      Numeric,
+<span class="ln">13</span>      Text,
+<span class="ln">14</span>      UniqueConstraint,
+<span class="ln">15</span>      func,
+<span class="ln">16</span>  )
+<span class="ln">17</span>  from sqlalchemy.orm import Mapped, mapped_column
+<span class="ln">18</span>
+<span class="ln">19</span>  from app.db.base import Base
+<span class="ln">20</span>
+<span class="ln">21</span>
+<span class="ln">22</span>  class Price(Base):
+<span class="ln">23</span>      __tablename__ = &quot;price&quot;
+<span class="ln">24</span>      __table_args__ = (
+<span class="ln">25</span>          # One price per instrument, vendor and day. A resent file must not
+<span class="ln">26</span>          # create a second row; the service reports such rows as skipped.
+<span class="ln">27</span>          UniqueConstraint(&quot;isin&quot;, &quot;source&quot;, &quot;price_date&quot;),
+<span class="ln">28</span>          # Named &quot;price_positive&quot;; the naming convention makes it
+<span class="ln">29</span>          # ck_price_price_positive.
+<span class="ln">30</span>          CheckConstraint(&quot;price &gt; 0&quot;, name=&quot;price_positive&quot;),
+<span class="ln">31</span>      )
+<span class="ln">32</span>
+<span class="ln">33</span>      id: Mapped[int] = mapped_column(BigInteger, Identity(), primary_key=True)
+<span class="ln">34</span>      # No foreign key to instrument_source: prices are stored as received,
+<span class="ln">35</span>      # even if they arrive before the instrument does.
+<span class="ln">36</span>      isin: Mapped[str] = mapped_column(Text)
+<span class="ln">37</span>      source: Mapped[str] = mapped_column(Text)
+<span class="ln">38</span>      # A business date: no time, no timezone.
+<span class="ln">39</span>      price_date: Mapped[date] = mapped_column(Date)
+<span class="ln">40</span>      # Exact decimal, never float, for money.
+<span class="ln">41</span>      price: Mapped[Decimal] = mapped_column(Numeric(18, 6))
+<span class="ln">42</span>      currency: Mapped[str] = mapped_column(Text)
+<span class="ln">43</span>      received_at: Mapped[datetime] = mapped_column(
+<span class="ln">44</span>          DateTime(timezone=True), server_default=func.now()
+<span class="ln">45</span>      )</code></pre>
+<p>Run the unit tests before doing anything else. The structure guard notices the new module straight away:</p>
+<pre><code>$ .venv/bin/pytest tests/unit/test_db_models.py
+E       AssertionError: app/db/models/__init__.py does not import ['price']. Add the import,
+        or Alembic and the ER diagram won't see those tables.
+1 failed, 1 passed</code></pre>
+<p>Add the import and the name:</p>
+<p class="file"><code>app/db/models/__init__.py, lines 9–12</code></p>
+<pre class="listing"><code><span class="ln"> 9</span>  from app.db.models.instrument import InstrumentSource
+<span class="ln">10</span>  from app.db.models.price import Price
+<span class="ln">11</span>
+<span class="ln">12</span>  __all__ = [&quot;InstrumentSource&quot;, &quot;Price&quot;]</code></pre>
+<pre><code>$ .venv/bin/pytest tests/unit
+FAILED tests/unit/test_erd.py::test_committed_erd_matches_models
+FAILED tests/unit/test_erd.py::test_committed_erd_js_matches_models
+E       AssertionError: docs/assets/erd.js is out of date with the models. Regenerate it with `make docs` ...
+2 failed, 8 passed</code></pre>
+<p>The second guard: the ER diagram must match the models. <code>make docs</code> regenerates it (<code>docs/erd.mmd</code> gains the <code>price</code> table), and the unit tests are green again.</p>
+
+<h2>Step 2: the migration</h2>
+<p>With the stack running (<code>docker compose up -d</code>), draft the migration from the difference between models and database:</p>
+<pre><code>docker compose run --rm -v "$PWD:/code" api alembic revision --autogenerate -m "create price"
+# ... INFO    alembic.autogenerate.compare.tables: Detected added table 'price'
+# Generating /code/alembic/versions/2026_11_29_2122-1c5e312c4335_create_price.py ...  done</code></pre>
+<p class="file"><code>alembic/versions/2026_11_29_2122-1c5e312c4335_create_price.py</code></p>
+<pre class="listing"><code><span class="ln"> 1</span>  &quot;&quot;&quot;create price
+<span class="ln"> 2</span>
+<span class="ln"> 3</span>  Revision ID: 1c5e312c4335
+<span class="ln"> 4</span>  Revises: e30053ee8741
+<span class="ln"> 5</span>  Create Date: 2026-11-29 21:22:48.089968+00:00
+<span class="ln"> 6</span>
+<span class="ln"> 7</span>  &quot;&quot;&quot;
+<span class="ln"> 8</span>  from typing import Sequence, Union
+<span class="ln"> 9</span>
+<span class="ln">10</span>  from alembic import op
+<span class="ln">11</span>  import sqlalchemy as sa
+<span class="ln">12</span>
+<span class="ln">13</span>
+<span class="ln">14</span>  # revision identifiers, used by Alembic.
+<span class="ln">15</span>  revision: str = &#x27;1c5e312c4335&#x27;
+<span class="ln">16</span>  down_revision: Union[str, Sequence[str], None] = &#x27;e30053ee8741&#x27;
+<span class="ln">17</span>  branch_labels: Union[str, Sequence[str], None] = None
+<span class="ln">18</span>  depends_on: Union[str, Sequence[str], None] = None
+<span class="ln">19</span>
+<span class="ln">20</span>
+<span class="ln">21</span>  def upgrade() -&gt; None:
+<span class="ln">22</span>      &quot;&quot;&quot;Upgrade schema.&quot;&quot;&quot;
+<span class="ln">23</span>      # ### commands auto generated by Alembic - please adjust! ###
+<span class="ln">24</span>      op.create_table(&#x27;price&#x27;,
+<span class="ln">25</span>      sa.Column(&#x27;id&#x27;, sa.BigInteger(), sa.Identity(always=False), nullable=False),
+<span class="ln">26</span>      sa.Column(&#x27;isin&#x27;, sa.Text(), nullable=False),
+<span class="ln">27</span>      sa.Column(&#x27;source&#x27;, sa.Text(), nullable=False),
+<span class="ln">28</span>      sa.Column(&#x27;price_date&#x27;, sa.Date(), nullable=False),
+<span class="ln">29</span>      sa.Column(&#x27;price&#x27;, sa.Numeric(precision=18, scale=6), nullable=False),
+<span class="ln">30</span>      sa.Column(&#x27;currency&#x27;, sa.Text(), nullable=False),
+<span class="ln">31</span>      sa.Column(&#x27;received_at&#x27;, sa.DateTime(timezone=True), server_default=sa.text(&#x27;now()&#x27;), nullable=False),
+<span class="ln">32</span>      sa.CheckConstraint(&#x27;price &gt; 0&#x27;, name=op.f(&#x27;ck_price_price_positive&#x27;)),
+<span class="ln">33</span>      sa.PrimaryKeyConstraint(&#x27;id&#x27;, name=op.f(&#x27;pk_price&#x27;)),
+<span class="ln">34</span>      sa.UniqueConstraint(&#x27;isin&#x27;, &#x27;source&#x27;, &#x27;price_date&#x27;, name=op.f(&#x27;uq_price_isin_source_price_date&#x27;))
+<span class="ln">35</span>      )
+<span class="ln">36</span>      # ### end Alembic commands ###
+<span class="ln">37</span>
+<span class="ln">38</span>
+<span class="ln">39</span>  def downgrade() -&gt; None:
+<span class="ln">40</span>      &quot;&quot;&quot;Downgrade schema.&quot;&quot;&quot;
+<span class="ln">41</span>      # ### commands auto generated by Alembic - please adjust! ###
+<span class="ln">42</span>      op.drop_table(&#x27;price&#x27;)
+<span class="ln">43</span>      # ### end Alembic commands ###</code></pre>
+<p><strong>Review it</strong> (<a href="migrations.html">Migrations</a>): one <code>create_table</code>, every column with the right type and nullability, all constraint names from the convention (<code>pk_price</code>, <code>uq_price_isin_source_price_date</code>, <code>ck_price_price_positive</code>), and a <code>downgrade</code> that drops exactly that table. Nothing to fix here; a rename or a data change would need editing. You may delete the "auto generated" comments. Then apply, reverse, re-apply and check:</p>
+<pre><code>docker compose run --rm -v "$PWD:/code" api alembic upgrade head
+# Running upgrade e30053ee8741 -&gt; 1c5e312c4335, create price
+docker compose run --rm -v "$PWD:/code" api alembic downgrade -1
+docker compose run --rm -v "$PWD:/code" api alembic upgrade head
+docker compose run --rm -v "$PWD:/code" api alembic check
+# No new upgrade operations detected.</code></pre>
+
+<h2>Step 3: the schemas, test first</h2>
+<p>Validation rules are pure logic, so they are tested at the lowest level: unit tests, no app. Create <code>app/price/__init__.py</code> (empty) and write the tests:</p>
+<p class="file"><code>tests/unit/price/test_schemas.py</code></p>
+<pre class="listing"><code><span class="ln"> 1</span>  &quot;&quot;&quot;Price schemas: the validation rules a request must pass. No DB, no HTTP.&quot;&quot;&quot;
+<span class="ln"> 2</span>
+<span class="ln"> 3</span>  from datetime import date
+<span class="ln"> 4</span>  from decimal import Decimal
+<span class="ln"> 5</span>
+<span class="ln"> 6</span>  import pytest
+<span class="ln"> 7</span>  from pydantic import ValidationError
+<span class="ln"> 8</span>
+<span class="ln"> 9</span>  from app.price.schemas import PriceFilter, PriceIn
+<span class="ln">10</span>
+<span class="ln">11</span>  pytestmark = pytest.mark.unit
+<span class="ln">12</span>
+<span class="ln">13</span>  GOOD = {&quot;isin&quot;: &quot;AU0000ACGB01&quot;, &quot;price_date&quot;: &quot;2026-11-27&quot;, &quot;price&quot;: &quot;101.25&quot;, &quot;currency&quot;: &quot;AUD&quot;}
+<span class="ln">14</span>
+<span class="ln">15</span>
+<span class="ln">16</span>  def test_price_in_converts_strings_to_types():
+<span class="ln">17</span>      p = PriceIn(**GOOD)
+<span class="ln">18</span>
+<span class="ln">19</span>      assert p.price_date == date(2026, 11, 27)
+<span class="ln">20</span>      # Decimal, not float: 101.25 is kept exactly.
+<span class="ln">21</span>      assert p.price == Decimal(&quot;101.25&quot;)
+<span class="ln">22</span>
+<span class="ln">23</span>
+<span class="ln">24</span>  @pytest.mark.parametrize(
+<span class="ln">25</span>      &quot;field, value&quot;,
+<span class="ln">26</span>      [(&quot;price&quot;, &quot;0&quot;), (&quot;price&quot;, &quot;-1&quot;), (&quot;currency&quot;, &quot;aud&quot;), (&quot;currency&quot;, &quot;AUDX&quot;), (&quot;isin&quot;, &quot;AU01&quot;)],
+<span class="ln">27</span>  )
+<span class="ln">28</span>  def test_price_in_rejects_bad_values(field, value):
+<span class="ln">29</span>      with pytest.raises(ValidationError) as exc:
+<span class="ln">30</span>          PriceIn(**{**GOOD, field: value})
+<span class="ln">31</span>
+<span class="ln">32</span>      assert exc.value.errors()[0][&quot;loc&quot;] == (field,)
+<span class="ln">33</span>
+<span class="ln">34</span>
+<span class="ln">35</span>  def test_filter_rejects_a_reversed_date_range():
+<span class="ln">36</span>      with pytest.raises(ValidationError, match=&quot;to_date must not be before from_date&quot;):
+<span class="ln">37</span>          PriceFilter(from_date=&quot;2026-11-28&quot;, to_date=&quot;2026-11-27&quot;)
+<span class="ln">38</span>
+<span class="ln">39</span>
+<span class="ln">40</span>  def test_filter_defaults():
+<span class="ln">41</span>      f = PriceFilter()
+<span class="ln">42</span>
+<span class="ln">43</span>      assert (f.from_date, f.to_date, f.limit) == (None, None, 100)</code></pre>
+<pre><code>$ .venv/bin/pytest tests/unit/price
+E   ModuleNotFoundError: No module named 'app.price.schemas'</code></pre>
+<p>Red, for the expected reason. Now the schemas:</p>
+<p class="file"><code>app/price/schemas.py</code></p>
+<pre class="listing"><code><span class="ln"> 1</span>  &quot;&quot;&quot;Pydantic models: the shape of price data crossing the API boundary.&quot;&quot;&quot;
+<span class="ln"> 2</span>
+<span class="ln"> 3</span>  from datetime import date, datetime
+<span class="ln"> 4</span>  from decimal import Decimal
+<span class="ln"> 5</span>
+<span class="ln"> 6</span>  from pydantic import BaseModel, Field, model_validator
+<span class="ln"> 7</span>
+<span class="ln"> 8</span>
+<span class="ln"> 9</span>  class PriceIn(BaseModel):
+<span class="ln">10</span>      # One price as a vendor sends it. Constraints here give a 422 with the
+<span class="ln">11</span>      # exact field before any of our code runs.
+<span class="ln">12</span>      isin: str = Field(min_length=12, max_length=12)
+<span class="ln">13</span>      price_date: date
+<span class="ln">14</span>      # Decimal: exact. JSON numbers and strings are both accepted.
+<span class="ln">15</span>      price: Decimal = Field(gt=0, max_digits=18, decimal_places=6)
+<span class="ln">16</span>      currency: str = Field(pattern=r&quot;^[A-Z]{3}$&quot;, examples=[&quot;AUD&quot;])
+<span class="ln">17</span>
+<span class="ln">18</span>
+<span class="ln">19</span>  class PriceBatch(BaseModel):
+<span class="ln">20</span>      # The body of POST /prices: one vendor, one or more prices.
+<span class="ln">21</span>      source: str = Field(min_length=1)
+<span class="ln">22</span>      prices: list[PriceIn] = Field(min_length=1)
+<span class="ln">23</span>
+<span class="ln">24</span>
+<span class="ln">25</span>  class PriceBatchResult(BaseModel):
+<span class="ln">26</span>      rows_received: int
+<span class="ln">27</span>      rows_inserted: int
+<span class="ln">28</span>      # Already stored for that (isin, source, price_date): left unchanged.
+<span class="ln">29</span>      rows_skipped: int
+<span class="ln">30</span>
+<span class="ln">31</span>
+<span class="ln">32</span>  class PriceFilter(BaseModel):
+<span class="ln">33</span>      # Query parameters of GET /prices/{source}/{isin}, as one model so the
+<span class="ln">34</span>      # cross-field rule below lives next to the fields it checks.
+<span class="ln">35</span>      from_date: date | None = None
+<span class="ln">36</span>      to_date: date | None = None
+<span class="ln">37</span>      limit: int = Field(default=100, ge=1, le=1000)
+<span class="ln">38</span>
+<span class="ln">39</span>      @model_validator(mode=&quot;after&quot;)
+<span class="ln">40</span>      def check_range(self):
+<span class="ln">41</span>          if self.from_date and self.to_date and self.to_date &lt; self.from_date:
+<span class="ln">42</span>              raise ValueError(&quot;to_date must not be before from_date&quot;)
+<span class="ln">43</span>          return self
+<span class="ln">44</span>
+<span class="ln">45</span>
+<span class="ln">46</span>  class StoredPrice(BaseModel):
+<span class="ln">47</span>      isin: str
+<span class="ln">48</span>      source: str
+<span class="ln">49</span>      price_date: date
+<span class="ln">50</span>      price: Decimal
+<span class="ln">51</span>      currency: str
+<span class="ln">52</span>      received_at: datetime</code></pre>
+<pre><code>$ .venv/bin/pytest tests/unit/price
+8 passed</code></pre>
+<ul>
+  <li><strong>Constraints in the schema</strong> (<code>gt=0</code>, the currency <code>pattern</code>, <code>min_length=1</code> on the list) give precise 422s with no code in the service.</li>
+  <li><strong>Separate input and output models</strong>: <code>PriceIn</code> has no <code>source</code> or <code>received_at</code>; <code>StoredPrice</code> has both.</li>
+  <li><strong><code>PriceFilter</code></strong> bundles the query parameters so the cross-field rule sits next to its fields. FastAPI can read a model from the query string (next step).</li>
+</ul>
+
+<h2>Step 4: the HTTP contract, test first</h2>
+<p>API tests pin down status codes, bodies and what reaches the service, with a fake service and no database (<a href="testing.html">Testing</a>). The fixtures mirror the instrument feature's:</p>
+<p class="file"><code>tests/api/price/conftest.py</code></p>
+<pre class="listing"><code><span class="ln"> 1</span>  &quot;&quot;&quot;API-test fixtures for the price feature: the real router, a fake service.&quot;&quot;&quot;
+<span class="ln"> 2</span>
+<span class="ln"> 3</span>  import pytest
+<span class="ln"> 4</span>  from fastapi.testclient import TestClient
+<span class="ln"> 5</span>
+<span class="ln"> 6</span>  from app.main import app
+<span class="ln"> 7</span>  from app.price.router import get_price_service
+<span class="ln"> 8</span>
+<span class="ln"> 9</span>
+<span class="ln">10</span>  class FakePriceService:
+<span class="ln">11</span>      &quot;&quot;&quot;Stands in for PriceService: returns `result` or raises `error`, and
+<span class="ln">12</span>      records the arguments it was called with in `calls`.&quot;&quot;&quot;
+<span class="ln">13</span>
+<span class="ln">14</span>      def __init__(self):
+<span class="ln">15</span>          self.result = None
+<span class="ln">16</span>          self.error = None
+<span class="ln">17</span>          self.calls = []
+<span class="ln">18</span>
+<span class="ln">19</span>      def _answer(self, *args):
+<span class="ln">20</span>          self.calls.append(args)
+<span class="ln">21</span>          if self.error:
+<span class="ln">22</span>              raise self.error
+<span class="ln">23</span>          return self.result
+<span class="ln">24</span>
+<span class="ln">25</span>      def add_prices(self, batch):
+<span class="ln">26</span>          return self._answer(batch)
+<span class="ln">27</span>
+<span class="ln">28</span>      def list_prices(self, source, isin, filters):
+<span class="ln">29</span>          return self._answer(source, isin, filters)
+<span class="ln">30</span>
+<span class="ln">31</span>
+<span class="ln">32</span>  @pytest.fixture
+<span class="ln">33</span>  def fake_service():
+<span class="ln">34</span>      return FakePriceService()
+<span class="ln">35</span>
+<span class="ln">36</span>
+<span class="ln">37</span>  @pytest.fixture
+<span class="ln">38</span>  def client(fake_service):
+<span class="ln">39</span>      app.dependency_overrides[get_price_service] = lambda: fake_service
+<span class="ln">40</span>      yield TestClient(app)
+<span class="ln">41</span>      app.dependency_overrides.clear()</code></pre>
+<p class="file"><code>tests/api/price/test_price_api.py</code></p>
+<pre class="listing"><code><span class="ln"> 1</span>  &quot;&quot;&quot;POST /prices and GET /prices/{source}/{isin}: the real router with a fake service.&quot;&quot;&quot;
+<span class="ln"> 2</span>
+<span class="ln"> 3</span>  from datetime import date, datetime, timezone
+<span class="ln"> 4</span>  from decimal import Decimal
+<span class="ln"> 5</span>
+<span class="ln"> 6</span>  import pytest
+<span class="ln"> 7</span>
+<span class="ln"> 8</span>  from app.price.errors import UnknownInstrument
+<span class="ln"> 9</span>  from app.price.schemas import PriceBatchResult, StoredPrice
+<span class="ln">10</span>
+<span class="ln">11</span>  pytestmark = pytest.mark.api
+<span class="ln">12</span>
+<span class="ln">13</span>  PRICE = {&quot;isin&quot;: &quot;AU0000ACGB01&quot;, &quot;price_date&quot;: &quot;2026-11-27&quot;, &quot;price&quot;: &quot;101.25&quot;, &quot;currency&quot;: &quot;AUD&quot;}
+<span class="ln">14</span>  BODY = {&quot;source&quot;: &quot;VENDOR_A&quot;, &quot;prices&quot;: [PRICE]}
+<span class="ln">15</span>
+<span class="ln">16</span>
+<span class="ln">17</span>  def test_post_prices_returns_201_and_counts(client, fake_service):
+<span class="ln">18</span>      fake_service.result = PriceBatchResult(rows_received=1, rows_inserted=1, rows_skipped=0)
+<span class="ln">19</span>
+<span class="ln">20</span>      response = client.post(&quot;/prices&quot;, json=BODY)
+<span class="ln">21</span>
+<span class="ln">22</span>      assert response.status_code == 201
+<span class="ln">23</span>      assert response.json() == {&quot;rows_received&quot;: 1, &quot;rows_inserted&quot;: 1, &quot;rows_skipped&quot;: 0}
+<span class="ln">24</span>      # The router passes the validated batch on, with types already converted.
+<span class="ln">25</span>      (batch,) = fake_service.calls[0]
+<span class="ln">26</span>      assert batch.source == &quot;VENDOR_A&quot;
+<span class="ln">27</span>      assert batch.prices[0].price == Decimal(&quot;101.25&quot;)
+<span class="ln">28</span>
+<span class="ln">29</span>
+<span class="ln">30</span>  @pytest.mark.parametrize(
+<span class="ln">31</span>      &quot;body, loc&quot;,
+<span class="ln">32</span>      [
+<span class="ln">33</span>          ({**BODY, &quot;prices&quot;: []}, [&quot;body&quot;, &quot;prices&quot;]),
+<span class="ln">34</span>          ({**BODY, &quot;prices&quot;: [{**PRICE, &quot;price&quot;: -1}]}, [&quot;body&quot;, &quot;prices&quot;, 0, &quot;price&quot;]),
+<span class="ln">35</span>          ({**BODY, &quot;prices&quot;: [{**PRICE, &quot;currency&quot;: &quot;aud&quot;}]}, [&quot;body&quot;, &quot;prices&quot;, 0, &quot;currency&quot;]),
+<span class="ln">36</span>      ],
+<span class="ln">37</span>  )
+<span class="ln">38</span>  def test_post_invalid_batch_is_422_and_service_not_called(client, fake_service, body, loc):
+<span class="ln">39</span>      response = client.post(&quot;/prices&quot;, json=body)
+<span class="ln">40</span>
+<span class="ln">41</span>      assert response.status_code == 422
+<span class="ln">42</span>      assert response.json()[&quot;detail&quot;][0][&quot;loc&quot;] == loc
+<span class="ln">43</span>      assert fake_service.calls == []
+<span class="ln">44</span>
+<span class="ln">45</span>
+<span class="ln">46</span>  def test_get_prices_returns_the_list(client, fake_service):
+<span class="ln">47</span>      fake_service.result = [
+<span class="ln">48</span>          StoredPrice(
+<span class="ln">49</span>              isin=&quot;AU0000ACGB01&quot;, source=&quot;VENDOR_A&quot;, price_date=date(2026, 11, 27),
+<span class="ln">50</span>              price=Decimal(&quot;101.25&quot;), currency=&quot;AUD&quot;,
+<span class="ln">51</span>              received_at=datetime(2026, 11, 30, 8, 0, tzinfo=timezone.utc),
+<span class="ln">52</span>          )
+<span class="ln">53</span>      ]
+<span class="ln">54</span>
+<span class="ln">55</span>      response = client.get(&quot;/prices/VENDOR_A/AU0000ACGB01?from_date=2026-11-01&amp;limit=5&quot;)
+<span class="ln">56</span>
+<span class="ln">57</span>      assert response.status_code == 200
+<span class="ln">58</span>      assert response.json() == [{
+<span class="ln">59</span>          &quot;isin&quot;: &quot;AU0000ACGB01&quot;, &quot;source&quot;: &quot;VENDOR_A&quot;, &quot;price_date&quot;: &quot;2026-11-27&quot;,
+<span class="ln">60</span>          # Decimal is sent as a string, so no precision is lost.
+<span class="ln">61</span>          &quot;price&quot;: &quot;101.25&quot;, &quot;currency&quot;: &quot;AUD&quot;, &quot;received_at&quot;: &quot;2026-11-30T08:00:00Z&quot;,
+<span class="ln">62</span>      }]
+<span class="ln">63</span>      source, isin, filters = fake_service.calls[0]
+<span class="ln">64</span>      assert (source, isin) == (&quot;VENDOR_A&quot;, &quot;AU0000ACGB01&quot;)
+<span class="ln">65</span>      assert (filters.from_date, filters.to_date, filters.limit) == (date(2026, 11, 1), None, 5)
+<span class="ln">66</span>
+<span class="ln">67</span>
+<span class="ln">68</span>  def test_get_prices_for_unknown_instrument_is_404(client, fake_service):
+<span class="ln">69</span>      fake_service.error = UnknownInstrument(&quot;VENDOR_A&quot;, &quot;AU0000XXXX99&quot;)
+<span class="ln">70</span>
+<span class="ln">71</span>      response = client.get(&quot;/prices/VENDOR_A/AU0000XXXX99&quot;)
+<span class="ln">72</span>
+<span class="ln">73</span>      assert response.status_code == 404
+<span class="ln">74</span>      assert response.json() == {&quot;detail&quot;: &quot;Unknown instrument: source=VENDOR_A isin=AU0000XXXX99&quot;}
+<span class="ln">75</span>
+<span class="ln">76</span>
+<span class="ln">77</span>  def test_get_prices_with_reversed_dates_is_422(client, fake_service):
+<span class="ln">78</span>      response = client.get(&quot;/prices/VENDOR_A/AU0000ACGB01?from_date=2026-11-28&amp;to_date=2026-11-27&quot;)
+<span class="ln">79</span>
+<span class="ln">80</span>      assert response.status_code == 422
+<span class="ln">81</span>      assert &quot;to_date must not be before from_date&quot; in response.json()[&quot;detail&quot;][0][&quot;msg&quot;]
+<span class="ln">82</span>      assert fake_service.calls == []</code></pre>
+<pre><code>$ .venv/bin/pytest tests/api/price
+E   ModuleNotFoundError: No module named 'app.price.router'</code></pre>
+<p>To make them pass we need the domain error, a router, and a service class with the right method names. The service's bodies can wait: the API tests never call the real one.</p>
+<p class="file"><code>app/price/errors.py</code></p>
+<pre class="listing"><code><span class="ln">1</span>  &quot;&quot;&quot;Domain exceptions for the price feature. No HTTP here: the router maps them.&quot;&quot;&quot;
+<span class="ln">2</span>
+<span class="ln">3</span>
+<span class="ln">4</span>  class UnknownInstrument(Exception):
+<span class="ln">5</span>      def __init__(self, source: str, isin: str):
+<span class="ln">6</span>          super().__init__(f&quot;Unknown instrument: source={source} isin={isin}&quot;)
+<span class="ln">7</span>          self.source = source
+<span class="ln">8</span>          self.isin = isin</code></pre>
+<pre><code># app/price/service.py, for now
+class PriceService:
+    def __init__(self, engine: Engine):
+        self._engine = engine
+
+    def add_prices(self, batch: PriceBatch) -&gt; PriceBatchResult:
+        raise NotImplementedError
+
+    def list_prices(self, source: str, isin: str, filters: PriceFilter) -&gt; list[StoredPrice]:
+        raise NotImplementedError</code></pre>
+<p class="file"><code>app/price/router.py</code></p>
+<pre class="listing"><code><span class="ln"> 1</span>  &quot;&quot;&quot;HTTP only: parse the request, call the service, map domain errors to
+<span class="ln"> 2</span>  status codes.&quot;&quot;&quot;
+<span class="ln"> 3</span>
+<span class="ln"> 4</span>  from typing import Annotated
+<span class="ln"> 5</span>
+<span class="ln"> 6</span>  from fastapi import APIRouter, Depends, HTTPException, Query, status
+<span class="ln"> 7</span>
+<span class="ln"> 8</span>  from app.db.engine import get_engine
+<span class="ln"> 9</span>  from app.price.errors import UnknownInstrument
+<span class="ln">10</span>  from app.price.schemas import PriceBatch, PriceBatchResult, PriceFilter, StoredPrice
+<span class="ln">11</span>  from app.price.service import PriceService
+<span class="ln">12</span>
+<span class="ln">13</span>  router = APIRouter(prefix=&quot;/prices&quot;, tags=[&quot;price&quot;])
+<span class="ln">14</span>
+<span class="ln">15</span>
+<span class="ln">16</span>  def get_price_service() -&gt; PriceService:
+<span class="ln">17</span>      return PriceService(get_engine())
+<span class="ln">18</span>
+<span class="ln">19</span>
+<span class="ln">20</span>  PriceServiceDep = Annotated[PriceService, Depends(get_price_service)]
+<span class="ln">21</span>
+<span class="ln">22</span>
+<span class="ln">23</span>  @router.post(&quot;&quot;, status_code=status.HTTP_201_CREATED, response_model=PriceBatchResult)
+<span class="ln">24</span>  def add_prices(batch: PriceBatch, service: PriceServiceDep) -&gt; PriceBatchResult:
+<span class="ln">25</span>      # 201: rows were created. Rows that already existed are reported as
+<span class="ln">26</span>      # skipped in the body, not treated as an error.
+<span class="ln">27</span>      return service.add_prices(batch)
+<span class="ln">28</span>
+<span class="ln">29</span>
+<span class="ln">30</span>  @router.get(&quot;/{source}/{isin}&quot;, response_model=list[StoredPrice])
+<span class="ln">31</span>  def list_prices(
+<span class="ln">32</span>      source: str,
+<span class="ln">33</span>      isin: str,
+<span class="ln">34</span>      # A Pydantic model read from the query string (?from_date=&amp;to_date=&amp;limit=).
+<span class="ln">35</span>      filters: Annotated[PriceFilter, Query()],
+<span class="ln">36</span>      service: PriceServiceDep,
+<span class="ln">37</span>  ) -&gt; list[StoredPrice]:
+<span class="ln">38</span>      try:
+<span class="ln">39</span>          return service.list_prices(source, isin, filters)
+<span class="ln">40</span>      except UnknownInstrument as exc:
+<span class="ln">41</span>          raise HTTPException(status_code=404, detail=str(exc))</code></pre>
+<p>And one line each in <code>app/main.py</code>:</p>
+<pre><code>from app.price.router import router as price_router
+...
+app.include_router(price_router)</code></pre>
+<pre><code>$ .venv/bin/pytest tests/api
+14 passed</code></pre>
+<ul>
+  <li><strong><code>prefix="/prices"</code></strong> on the router and <code>@router.post("")</code>: the URL is exactly <code>/prices</code> (a <code>"/"</code> would make it <code>/prices/</code>, and <code>/prices</code> would get a 307 redirect).</li>
+  <li><strong><code>status_code=201</code></strong>: this endpoint creates rows.</li>
+  <li><strong><code>Annotated[PriceFilter, Query()]</code></strong>: a Pydantic model whose fields are query parameters (supported since FastAPI 0.115). Its <code>model_validator</code> produces the 422 for a reversed range before the service is called.</li>
+  <li><strong><code>PriceServiceDep</code></strong>: the <a href="dependency-injection.html">Annotated alias</a>, since two endpoints use it.</li>
+  <li><strong><code>response_model=list[StoredPrice]</code></strong>: a list response is just a list type.</li>
+  <li>The router has no <code>try</code> around <code>add_prices</code>: that service method raises no domain errors.</li>
+</ul>
+
+<h2>Step 5: the real behaviour, test first</h2>
+<p>Integration tests run the real service and repository against PostgreSQL. They need instruments to exist, so a fixture loads them through the instrument feature's own service:</p>
+<p class="file"><code>tests/integration/price/conftest.py</code></p>
+<pre class="listing"><code><span class="ln"> 1</span>  &quot;&quot;&quot;Integration fixtures for the price feature. The database fixtures are
+<span class="ln"> 2</span>  shared and live in tests/integration/conftest.py.&quot;&quot;&quot;
+<span class="ln"> 3</span>
+<span class="ln"> 4</span>  import pytest
+<span class="ln"> 5</span>
+<span class="ln"> 6</span>  from app.instrument.service import InstrumentService
+<span class="ln"> 7</span>  from app.price.service import PriceService
+<span class="ln"> 8</span>
+<span class="ln"> 9</span>
+<span class="ln">10</span>  @pytest.fixture
+<span class="ln">11</span>  def service(clean_engine):
+<span class="ln">12</span>      return PriceService(clean_engine)
+<span class="ln">13</span>
+<span class="ln">14</span>
+<span class="ln">15</span>  @pytest.fixture
+<span class="ln">16</span>  def instruments(clean_engine, fixture_file):
+<span class="ln">17</span>      # Prices are read back per known instrument, so load the instrument file
+<span class="ln">18</span>      # through the instrument feature&#x27;s own service.
+<span class="ln">19</span>      InstrumentService(clean_engine).ingest_file(fixture_file(&quot;instrument/valid.jsonl&quot;), &quot;VENDOR_A&quot;)</code></pre>
+<p class="file"><code>tests/integration/price/test_price_flow.py</code></p>
+<pre class="listing"><code><span class="ln"> 1</span>  &quot;&quot;&quot;The real price flow against PostgreSQL: service -&gt; repository -&gt; DB.&quot;&quot;&quot;
+<span class="ln"> 2</span>
+<span class="ln"> 3</span>  from datetime import date
+<span class="ln"> 4</span>  from decimal import Decimal
+<span class="ln"> 5</span>
+<span class="ln"> 6</span>  import pytest
+<span class="ln"> 7</span>  from sqlalchemy import func, select
+<span class="ln"> 8</span>
+<span class="ln"> 9</span>  from app.db.models import Price
+<span class="ln">10</span>  from app.price.errors import UnknownInstrument
+<span class="ln">11</span>  from app.price.schemas import PriceBatch, PriceBatchResult, PriceFilter
+<span class="ln">12</span>
+<span class="ln">13</span>  pytestmark = pytest.mark.integration
+<span class="ln">14</span>
+<span class="ln">15</span>  ISIN = &quot;AU0000ACGB01&quot;
+<span class="ln">16</span>
+<span class="ln">17</span>
+<span class="ln">18</span>  def batch(*days_and_prices, source=&quot;VENDOR_A&quot;):
+<span class="ln">19</span>      return PriceBatch(source=source, prices=[
+<span class="ln">20</span>          {&quot;isin&quot;: ISIN, &quot;price_date&quot;: d, &quot;price&quot;: p, &quot;currency&quot;: &quot;AUD&quot;} for d, p in days_and_prices
+<span class="ln">21</span>      ])
+<span class="ln">22</span>
+<span class="ln">23</span>
+<span class="ln">24</span>  def count_rows(engine) -&gt; int:
+<span class="ln">25</span>      with engine.connect() as conn:
+<span class="ln">26</span>          return conn.execute(select(func.count()).select_from(Price)).scalar_one()
+<span class="ln">27</span>
+<span class="ln">28</span>
+<span class="ln">29</span>  def test_add_then_list_newest_first(service, instruments):
+<span class="ln">30</span>      result = service.add_prices(batch((&quot;2026-11-26&quot;, &quot;100.5&quot;), (&quot;2026-11-27&quot;, &quot;101.25&quot;)))
+<span class="ln">31</span>
+<span class="ln">32</span>      assert result == PriceBatchResult(rows_received=2, rows_inserted=2, rows_skipped=0)
+<span class="ln">33</span>      prices = service.list_prices(&quot;VENDOR_A&quot;, ISIN, PriceFilter())
+<span class="ln">34</span>      assert [p.price_date for p in prices] == [date(2026, 11, 27), date(2026, 11, 26)]
+<span class="ln">35</span>      # NUMERIC(18, 6) comes back as an exact Decimal.
+<span class="ln">36</span>      assert prices[0].price == Decimal(&quot;101.25&quot;)
+<span class="ln">37</span>      assert prices[0].received_at.tzinfo is not None
+<span class="ln">38</span>
+<span class="ln">39</span>
+<span class="ln">40</span>  def test_resent_prices_are_skipped_not_overwritten(service, instruments, clean_engine):
+<span class="ln">41</span>      service.add_prices(batch((&quot;2026-11-27&quot;, &quot;101.25&quot;)))
+<span class="ln">42</span>
+<span class="ln">43</span>      result = service.add_prices(batch((&quot;2026-11-27&quot;, &quot;999&quot;), (&quot;2026-11-28&quot;, &quot;102&quot;)))
+<span class="ln">44</span>
+<span class="ln">45</span>      assert result == PriceBatchResult(rows_received=2, rows_inserted=1, rows_skipped=1)
+<span class="ln">46</span>      assert count_rows(clean_engine) == 2
+<span class="ln">47</span>      stored = service.list_prices(&quot;VENDOR_A&quot;, ISIN, PriceFilter(to_date=&quot;2026-11-27&quot;))
+<span class="ln">48</span>      assert stored[0].price == Decimal(&quot;101.25&quot;)
+<span class="ln">49</span>
+<span class="ln">50</span>
+<span class="ln">51</span>  def test_filter_by_date_range_and_limit(service, instruments):
+<span class="ln">52</span>      service.add_prices(batch(*[(f&quot;2026-11-{d:02d}&quot;, &quot;100&quot;) for d in range(20, 28)]))
+<span class="ln">53</span>
+<span class="ln">54</span>      prices = service.list_prices(
+<span class="ln">55</span>          &quot;VENDOR_A&quot;, ISIN, PriceFilter(from_date=&quot;2026-11-22&quot;, to_date=&quot;2026-11-25&quot;, limit=3)
+<span class="ln">56</span>      )
+<span class="ln">57</span>
+<span class="ln">58</span>      assert [p.price_date.day for p in prices] == [25, 24, 23]
+<span class="ln">59</span>
+<span class="ln">60</span>
+<span class="ln">61</span>  def test_unknown_instrument_raises(service, instruments):
+<span class="ln">62</span>      with pytest.raises(UnknownInstrument):
+<span class="ln">63</span>          service.list_prices(&quot;VENDOR_B&quot;, ISIN, PriceFilter())</code></pre>
+<pre><code>$ .venv/bin/pytest tests/integration/price
+E       NotImplementedError     (x4)
+4 failed</code></pre>
+<p>A good red: the tests run, and fail on the missing behaviour, not on missing code. Now the repository:</p>
+<p class="file"><code>app/price/repository.py</code></p>
+<pre class="listing"><code><span class="ln"> 1</span>  &quot;&quot;&quot;SQL only. Functions take a Connection inside the caller&#x27;s transaction and
+<span class="ln"> 2</span>  never commit.&quot;&quot;&quot;
+<span class="ln"> 3</span>
+<span class="ln"> 4</span>  from datetime import date
+<span class="ln"> 5</span>
+<span class="ln"> 6</span>  from sqlalchemy import Connection, RowMapping, select
+<span class="ln"> 7</span>  from sqlalchemy.dialects.postgresql import insert as pg_insert
+<span class="ln"> 8</span>
+<span class="ln"> 9</span>  from app.db.models import Price
+<span class="ln">10</span>
+<span class="ln">11</span>
+<span class="ln">12</span>  def insert_prices(conn: Connection, source: str, rows: list[dict]) -&gt; int:
+<span class="ln">13</span>      &quot;&quot;&quot;Insert new prices; skip any (isin, source, price_date) already stored.
+<span class="ln">14</span>      Return how many rows were actually inserted.&quot;&quot;&quot;
+<span class="ln">15</span>      values = [{**r, &quot;source&quot;: source} for r in rows]
+<span class="ln">16</span>      stmt = (
+<span class="ln">17</span>          pg_insert(Price)
+<span class="ln">18</span>          .values(values)
+<span class="ln">19</span>          # DO NOTHING, not DO UPDATE: a stored price is never silently
+<span class="ln">20</span>          # overwritten. The caller reports the difference as skipped.
+<span class="ln">21</span>          .on_conflict_do_nothing(index_elements=[&quot;isin&quot;, &quot;source&quot;, &quot;price_date&quot;])
+<span class="ln">22</span>          .returning(Price.id)
+<span class="ln">23</span>      )
+<span class="ln">24</span>      return len(conn.execute(stmt).scalars().all())
+<span class="ln">25</span>
+<span class="ln">26</span>
+<span class="ln">27</span>  def list_prices(
+<span class="ln">28</span>      conn: Connection,
+<span class="ln">29</span>      source: str,
+<span class="ln">30</span>      isin: str,
+<span class="ln">31</span>      from_date: date | None,
+<span class="ln">32</span>      to_date: date | None,
+<span class="ln">33</span>      limit: int,
+<span class="ln">34</span>  ) -&gt; list[RowMapping]:
+<span class="ln">35</span>      &quot;&quot;&quot;Prices for one instrument and source, newest first.&quot;&quot;&quot;
+<span class="ln">36</span>      query = select(
+<span class="ln">37</span>          Price.isin, Price.source, Price.price_date, Price.price, Price.currency, Price.received_at
+<span class="ln">38</span>      ).where(Price.source == source, Price.isin == isin)
+<span class="ln">39</span>      # Optional filters: add a condition only when the value was given.
+<span class="ln">40</span>      if from_date is not None:
+<span class="ln">41</span>          query = query.where(Price.price_date &gt;= from_date)
+<span class="ln">42</span>      if to_date is not None:
+<span class="ln">43</span>          query = query.where(Price.price_date &lt;= to_date)
+<span class="ln">44</span>      query = query.order_by(Price.price_date.desc()).limit(limit)
+<span class="ln">45</span>      return list(conn.execute(query).mappings().all())</code></pre>
+<ul>
+  <li><strong><code>pg_insert(...).on_conflict_do_nothing(...).returning(Price.id)</code></strong>: one statement inserts the new rows and skips existing keys; <code>RETURNING</code> lists only the rows actually inserted, so counting them gives <code>rows_inserted</code> (<a href="sqlalchemy.html">upsert in the cookbook</a>).</li>
+  <li><strong>Optional filters</strong>: start with the required conditions, add <code>.where(...)</code> only for values that were given. Statements are immutable; each call returns a new one.</li>
+  <li><strong>Return plain rows</strong> (<code>list(...mappings().all())</code>), read before the connection closes.</li>
+</ul>
+<p>And the service:</p>
+<p class="file"><code>app/price/service.py</code></p>
+<pre class="listing"><code><span class="ln"> 1</span>  &quot;&quot;&quot;Business flow for prices, and the transaction boundary.&quot;&quot;&quot;
+<span class="ln"> 2</span>
+<span class="ln"> 3</span>  import logging
+<span class="ln"> 4</span>
+<span class="ln"> 5</span>  from sqlalchemy import Engine
+<span class="ln"> 6</span>
+<span class="ln"> 7</span>  from app.instrument import repository as instrument_repository
+<span class="ln"> 8</span>  from app.price import repository
+<span class="ln"> 9</span>  from app.price.errors import UnknownInstrument
+<span class="ln">10</span>  from app.price.schemas import PriceBatch, PriceBatchResult, PriceFilter, StoredPrice
+<span class="ln">11</span>
+<span class="ln">12</span>  log = logging.getLogger(__name__)
+<span class="ln">13</span>
+<span class="ln">14</span>
+<span class="ln">15</span>  class PriceService:
+<span class="ln">16</span>      def __init__(self, engine: Engine):
+<span class="ln">17</span>          self._engine = engine
+<span class="ln">18</span>
+<span class="ln">19</span>      def add_prices(self, batch: PriceBatch) -&gt; PriceBatchResult:
+<span class="ln">20</span>          log.info(&quot;Add prices: source=%s rows=%d&quot;, batch.source, len(batch.prices))
+<span class="ln">21</span>          rows = [p.model_dump() for p in batch.prices]
+<span class="ln">22</span>          # One business action = one transaction: the whole batch or nothing.
+<span class="ln">23</span>          with self._engine.begin() as conn:
+<span class="ln">24</span>              inserted = repository.insert_prices(conn, batch.source, rows)
+<span class="ln">25</span>
+<span class="ln">26</span>          result = PriceBatchResult(
+<span class="ln">27</span>              rows_received=len(rows),
+<span class="ln">28</span>              rows_inserted=inserted,
+<span class="ln">29</span>              rows_skipped=len(rows) - inserted,
+<span class="ln">30</span>          )
+<span class="ln">31</span>          if result.rows_skipped:
+<span class="ln">32</span>              # Not an error, but worth seeing: a vendor resent known prices.
+<span class="ln">33</span>              log.warning(&quot;Prices already stored, skipped: source=%s rows=%d&quot;,
+<span class="ln">34</span>                          batch.source, result.rows_skipped)
+<span class="ln">35</span>          log.info(&quot;Add prices finished: %s&quot;, result.model_dump())
+<span class="ln">36</span>          return result
+<span class="ln">37</span>
+<span class="ln">38</span>      def list_prices(self, source: str, isin: str, filters: PriceFilter) -&gt; list[StoredPrice]:
+<span class="ln">39</span>          &quot;&quot;&quot;Raises UnknownInstrument if the source never sent this instrument.&quot;&quot;&quot;
+<span class="ln">40</span>          with self._engine.connect() as conn:
+<span class="ln">41</span>              # Cross-feature read through the instrument feature&#x27;s repository,
+<span class="ln">42</span>              # on the same connection. An empty list would hide a typo in the
+<span class="ln">43</span>              # URL; a 404 says what is wrong.
+<span class="ln">44</span>              if instrument_repository.get_instrument(conn, source, isin) is None:
+<span class="ln">45</span>                  raise UnknownInstrument(source, isin)
+<span class="ln">46</span>              rows = repository.list_prices(
+<span class="ln">47</span>                  conn, source, isin, filters.from_date, filters.to_date, filters.limit
+<span class="ln">48</span>              )
+<span class="ln">49</span>          return [StoredPrice(**row) for row in rows]</code></pre>
+<pre><code>$ .venv/bin/pytest
+45 passed</code></pre>
+<ul>
+  <li><strong>The transaction boundary</strong> is in the service, as for ingest: the whole batch or nothing.</li>
+  <li><strong>Skipped rows are a warning, not an error</strong>: the request succeeded, and someone reading logs will want to know a vendor resent data.</li>
+  <li><strong>The cross-feature read</strong> goes through <code>app.instrument.repository</code>, a public repository function, on the <em>same connection</em>. That follows the cross-feature rule in <a href="structure.html">Code structure</a>: never the other feature's reader, router or internals.</li>
+  <li><strong><code>StoredPrice(**row)</code></strong> maps each row to the response schema, as <code>get_instrument</code> does.</li>
+</ul>
+
+<h2>Step 6: try it</h2>
+<pre><code>$ docker compose up --build -d
+$ curl -s -X POST localhost:8000/ingest -H 'Content-Type: application/json' \
+    -d '{"file_path": "/data/bonds.jsonl", "source": "VENDOR_A"}'
+{"lines_read":10,"rows_inserted":10,"lines_failed":0}
+
+$ curl -s -w ' [%{http_code}]' -X POST localhost:8000/prices -H 'Content-Type: application/json' -d '{"source": "VENDOR_A",
+    "prices": [{"isin": "AU0000ACGB01", "price_date": "2026-11-26", "price": "100.5", "currency": "AUD"},
+               {"isin": "AU0000ACGB01", "price_date": "2026-11-27", "price": 101.25, "currency": "AUD"}]}'
+{"rows_received":2,"rows_inserted":2,"rows_skipped":0} [201]
+
+$ # the same day again, with a different price: kept, not overwritten
+$ curl -s -w ' [%{http_code}]' -X POST localhost:8000/prices -H 'Content-Type: application/json' -d '{"source": "VENDOR_A",
+    "prices": [{"isin": "AU0000ACGB01", "price_date": "2026-11-27", "price": "999", "currency": "AUD"}]}'
+{"rows_received":1,"rows_inserted":0,"rows_skipped":1} [201]
+
+$ curl -s -w ' [%{http_code}]' 'localhost:8000/prices/VENDOR_A/AU0000ACGB01?limit=1'
+[{"isin":"AU0000ACGB01","source":"VENDOR_A","price_date":"2026-11-27","price":"101.250000","currency":"AUD",
+  "received_at":"2026-11-29T21:24:25.351499Z"}] [200]
+
+$ curl -s -w ' [%{http_code}]' 'localhost:8000/prices/VENDOR_A/AU0000ACGB01?from_date=2026-11-28&amp;to_date=2026-11-27'
+{"detail":[{"type":"value_error","loc":["query"],"msg":"Value error, to_date must not be before from_date",...}]} [422]
+
+$ curl -s -w ' [%{http_code}]' 'localhost:8000/prices/VENDOR_B/AU0000ACGB01'
+{"detail":"Unknown instrument: source=VENDOR_B isin=AU0000ACGB01"} [404]
+
+$ curl -s -w ' [%{http_code}]' -X POST localhost:8000/prices -H 'Content-Type: application/json' -d '{"source": "VENDOR_A",
+    "prices": [{"isin": "AU0000ACGB01", "price_date": "2026-11-27", "price": -5, "currency": "AUD"}]}'
+{"detail":[{"type":"greater_than","loc":["body","prices",0,"price"],"msg":"Input should be greater than 0",...}]} [422]</code></pre>
+<p>Note the price comes back as <code>"101.250000"</code>: a <code>Decimal</code> with the column's six decimal places, as a string so no precision is lost. Clients should parse it as a decimal. <code>/docs</code> now shows a <em>price</em> section with both endpoints, their parameters and constraints.</p>
+
+<h2>Step 7: finish</h2>
+<ol>
+  <li><strong>Docs</strong>: add both endpoints to <a href="api.html">API reference</a>; describe the table on <a href="data-model.html">Data model</a> (the diagram already updated itself with <code>make docs</code>); add <code>app/price/</code> to the folder table in <a href="structure.html">Code structure</a> and the README tree.</li>
+  <li><strong>CLAUDE.md</strong> only if a rule changed. Here none did: the feature followed the existing ones.</li>
+  <li><strong>The whole suite</strong>, then commit. As small commits telling the red/green story:
+<pre><code>feat: price table and migration
+test: price schema rules (red)
+feat: price schemas (green)
+test: price API contract (red)
+feat: price router and service interface (green, API)
+test: price flow against the database (red)
+feat: store and list prices (green, integration)
+docs: price feature</code></pre></li>
+</ol>
+
+<h2>What you built, and what it shows</h2>
+<table>
+  <tr><th>File</th><th>New / changed</th><th>Pattern it repeats</th></tr>
+  <tr><td><code>app/db/models/price.py</code>, <code>__init__.py</code></td><td>new, +1 import</td><td>One module per domain; guard test</td></tr>
+  <tr><td><code>alembic/versions/…_create_price.py</code></td><td>new (generated, reviewed)</td><td>Autogenerate, review, up/down/check</td></tr>
+  <tr><td><code>app/price/schemas.py</code></td><td>new</td><td>Separate in/out models; constraints in types</td></tr>
+  <tr><td><code>app/price/errors.py</code></td><td>new</td><td>Domain errors with messages, no HTTP</td></tr>
+  <tr><td><code>app/price/repository.py</code></td><td>new</td><td>Connection in, rows out, no commit</td></tr>
+  <tr><td><code>app/price/service.py</code></td><td>new</td><td>Owns the transaction; raises domain errors; logs</td></tr>
+  <tr><td><code>app/price/router.py</code>, <code>app/main.py</code></td><td>new, +2 lines</td><td>Thin endpoints, DI, error mapping</td></tr>
+  <tr><td><code>tests/{unit,api,integration}/price/</code></td><td>new: 19 tests</td><td>Each behaviour at the lowest level that can express it</td></tr>
+  <tr><td><code>docs/erd.mmd</code>, <code>docs/assets/erd.js</code></td><td>regenerated</td><td><code>make docs</code></td></tr>
+</table>
+<p>Nothing in <code>app/instrument/</code>, <code>app/core/</code> or <code>alembic/env.py</code> had to change: the structure absorbed a new feature by addition. That is the property to protect. For smaller changes (one more endpoint, a column, a setting, an error handler) see <a href="recipes.html">Recipes</a>.</p>
+
+      <footer class="pager">
+        <a href="recipes.html">← Recipes</a>
+        <a href="migrations.html">Migrations →</a>
+      </footer>
+    </main>
+  </div>
+</body>
+</html>
