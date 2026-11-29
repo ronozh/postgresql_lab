@@ -1,0 +1,45 @@
+"""API-test fixtures for the instrument feature: the real router, a fake service."""
+
+import pytest
+from fastapi.testclient import TestClient
+
+from app.instrument.router import get_instrument_service
+from app.main import app
+
+
+class FakeService:
+    """Stands in for InstrumentService. Every method returns `result` or
+    raises `error` (set them in the test), and records its arguments in
+    `calls`, so tests can check what the router passed on."""
+
+    def __init__(self):
+        self.result = None
+        self.error = None
+        self.calls = []
+
+    def _answer(self, *args):
+        self.calls.append(args)
+        if self.error:
+            raise self.error
+        return self.result
+
+    def ingest_file(self, file_path, source):
+        return self._answer(file_path, source)
+
+    def get_instrument(self, source, isin):
+        return self._answer(source, isin)
+
+
+@pytest.fixture
+def fake_service():
+    return FakeService()
+
+
+@pytest.fixture
+def client(fake_service):
+    # dependency_overrides is why the router takes the service through
+    # Depends(): FastAPI calls our lambda instead of get_instrument_service.
+    app.dependency_overrides[get_instrument_service] = lambda: fake_service
+    yield TestClient(app)
+    # The app object is shared across tests; don't leak the fake.
+    app.dependency_overrides.clear()
