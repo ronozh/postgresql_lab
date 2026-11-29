@@ -10,7 +10,11 @@ from sqlalchemy import Engine
 from sqlalchemy.exc import IntegrityError
 
 from app.instrument import repository
-from app.instrument.errors import DuplicateInstrument, InputFileNotFound
+from app.instrument.errors import (
+    DuplicateInstrument,
+    InputFileNotFound,
+    InstrumentNotFound,
+)
 from app.instrument.reader import read_jsonl
 from app.instrument.schemas import IngestResult, StoredInstrument
 
@@ -61,4 +65,10 @@ class InstrumentService:
 
     def get_instrument(self, source: str, isin: str) -> StoredInstrument:
         """Raises InstrumentNotFound if there is no row for (source, isin)."""
-        raise NotImplementedError
+        # connect(), not begin(): a single read has nothing to commit. The
+        # connection still runs in a transaction, rolled back on close.
+        with self._engine.connect() as conn:
+            row = repository.get_instrument(conn, source, isin)
+        if row is None:
+            raise InstrumentNotFound(source, isin)
+        return StoredInstrument(**row)

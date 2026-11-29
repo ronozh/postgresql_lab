@@ -6,7 +6,7 @@ This is the only file to change when comparing insert strategies later
 (plain bulk insert vs ON CONFLICT vs COPY).
 """
 
-from sqlalchemy import Connection, insert
+from sqlalchemy import Connection, RowMapping, insert, select
 
 from app.instrument.models import InstrumentSource
 
@@ -25,3 +25,16 @@ def insert_instruments(conn: Connection, rows: list[dict], source: str) -> int:
     # All-or-nothing transaction: if the caller's commit succeeds, every row
     # is in. That is more reliable than the driver's executemany rowcount.
     return len(values)
+
+
+def get_instrument(conn: Connection, source: str, isin: str) -> RowMapping | None:
+    """One stored row for (source, isin), or None if there is none."""
+    query = select(
+        InstrumentSource.isin,
+        InstrumentSource.source,
+        InstrumentSource.payload,
+        InstrumentSource.received_at,
+    ).where(InstrumentSource.source == source, InstrumentSource.isin == isin)
+    # one_or_none(): the unique constraint on (isin, source) guarantees at
+    # most one row, and this would raise rather than hide it if that broke.
+    return conn.execute(query).mappings().one_or_none()
