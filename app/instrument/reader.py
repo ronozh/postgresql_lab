@@ -1,0 +1,54 @@
+"""Parse a JSONL file into rows. Pure Python: no DB, no HTTP."""
+
+import json
+import logging
+from dataclasses import dataclass, field
+
+log = logging.getLogger(__name__)
+
+
+@dataclass
+class ReadResult:
+    rows: list[dict] = field(default_factory=list)
+    lines_read: int = 0
+    # Line numbers, not just a count, so callers and tests can see exactly
+    # which lines were skipped.
+    failed_lines: list[int] = field(default_factory=list)
+
+    @property
+    def lines_failed(self) -> int:
+        return len(self.failed_lines)
+
+
+def read_jsonl(file_path: str) -> ReadResult:
+    """Raises FileNotFoundError if the file doesn't exist."""
+    result = ReadResult()
+
+    # Iterate the file object line by line instead of f.read(): memory stays
+    # flat no matter how large the vendor file gets.
+    with open(file_path, encoding="utf-8") as f:
+        for line_no, line in enumerate(f, start=1):
+            # A trailing newline or blank line isn't data, so we don't count it.
+            if not line.strip():
+                continue
+            result.lines_read += 1
+
+            try:
+                obj = json.loads(line)
+            except json.JSONDecodeError as exc:
+                # One bad line shouldn't sink the file. Log the line number
+                # (not the content, which could be huge) and move on.
+                result.failed_lines.append(line_no)
+                log.warning("Line %d: invalid JSON (%s), skipped", line_no, exc)
+                continue
+
+            # Valid JSON is not enough: isin goes into a NOT NULL column, and
+            # without this check one bad row would fail the whole transaction.
+            if not isinstance(obj, dict) or not obj.get("isin"):
+                result.failed_lines.append(line_no)
+                log.warning("Line %d: not an object with an 'isin', skipped", line_no)
+                continue
+
+            result.rows.append(obj)
+
+    return result

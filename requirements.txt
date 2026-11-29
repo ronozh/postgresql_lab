@@ -4,3 +4,5 @@ uvicorn==0.32.*
 SQLAlchemy==2.0.*
 # [binary] ships its own libpq, so the slim Python image needs no apt packages.
 psycopg[binary]==3.2.*
+# Typed settings from environment variables (app/core/config.py).
+pydantic-settings==2.6.*
