@@ -38,7 +38,7 @@
   <dd><code>alembic revision --autogenerate</code>: compares the models with the live database and drafts a migration. Always reviewed by a human.</dd>
 
   <dt>Base (DeclarativeBase)</dt>
-  <dd>The parent class of every model, in <code>app/core/db.py</code>. Its <code>metadata</code> holds all tables and the naming convention.</dd>
+  <dd>The parent class of every model, in <code>app/db/base.py</code>. Its <code>metadata</code> holds all tables and the naming convention.</dd>
 
   <dt>Connection / Engine</dt>
   <dd>The <code>Engine</code> owns the connection pool; one per process (<code>get_engine()</code>). A <code>Connection</code> is one checked-out database connection; repositories receive one from the service.</dd>
@@ -81,6 +81,9 @@
 
   <dt>Mapped / mapped_column</dt>
   <dd>SQLAlchemy 2.0's typed way to declare a column on a model: the type hint sets nullability, <code>mapped_column</code> sets the SQL type and options.</dd>
+
+  <dt>Model package (app.db.models)</dt>
+  <dd>The package holding every table, one module per domain. Its <code>__init__.py</code> imports them all, so Alembic and the ER diagram need a single import.</dd>
 
   <dt>Marker (pytest)</dt>
   <dd>A label on tests (<code>unit</code>, <code>api</code>, <code>integration</code>) used to select them with <code>-m</code>.</dd>

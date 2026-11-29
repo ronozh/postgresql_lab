@@ -81,7 +81,7 @@
   <figcaption>Each migration names its parent (<code>down_revision</code>), forming a chain. <code>alembic_version</code> records where the database is on that chain, so Alembic always knows which steps are missing.</figcaption>
 </figure>
 <ul>
-  <li><strong>models.py is the target state</strong>: how the schema should look now.</li>
+  <li><strong><code>app/db/models/</code> is the target state</strong>: how the schema should look now. <code>alembic/env.py</code> sees every table through one <code>import app.db.models</code>.</li>
   <li><strong>Each migration is one step</strong> from the previous version, with <code>upgrade()</code> and <code>downgrade()</code>. Steps are chained by revision ids: each file's <code>down_revision</code> names its parent.</li>
   <li><strong>The <code>alembic_version</code> table</strong> in the database records the step it is at.</li>
   <li><strong><code>alembic upgrade head</code></strong> applies every missing step in order, and does nothing if the database is already at head. That is why it is safe to run on every container start.</li>
@@ -91,7 +91,7 @@
 <h2>Everyday workflow: adding a column</h2>
 <ol>
   <li><strong>Write the failing test</strong> that needs the column, if behaviour changes (see <a href="tdd.html">TDD</a>).</li>
-  <li>Add the attribute to the model, e.g. <code>maturity: Mapped[date | None] = mapped_column(Date)</code>.</li>
+  <li>Add the attribute to the model in <code>app/db/models/&lt;domain&gt;.py</code>, e.g. <code>maturity: Mapped[date | None] = mapped_column(Date)</code> on <code>InstrumentSource</code>. A new table in a new module also needs one import in <code>app/db/models/__init__.py</code>; <code>tests/unit/test_db_models.py</code> fails until it is there.</li>
   <li>Draft the migration. Mount the repo so the new file lands in <code>alembic/versions/</code>:
     <pre><code>docker compose run --rm -v "$PWD:/code" api alembic revision --autogenerate -m "add maturity"</code></pre></li>
   <li><strong>Read the generated file</strong> and fix it (see below).</li>

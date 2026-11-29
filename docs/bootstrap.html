@@ -106,7 +106,7 @@
 alembic upgrade head
 exec uvicorn app.main:app --host 0.0.0.0 --port 8000</code></pre>
 <ul>
-  <li><code>alembic upgrade head</code> reads <code>alembic.ini</code>, runs <code>alembic/env.py</code> (which loads Settings and the models), compares the database's <code>alembic_version</code> with the newest revision, and applies the missing steps, each in a transaction. If the database is already at head it does nothing.</li>
+  <li><code>alembic upgrade head</code> reads <code>alembic.ini</code>, runs <code>alembic/env.py</code> (which loads Settings and, with one <code>import app.db.models</code>, every table), compares the database's <code>alembic_version</code> with the newest revision, and applies the missing steps, each in a transaction. If the database is already at head it does nothing.</li>
   <li><code>set -e</code>: if a migration fails, the script stops and the API never starts on a half-migrated schema.</li>
   <li><code>exec</code> replaces the shell with uvicorn, so uvicorn is PID 1 and receives Docker's SIGTERM directly; <code>docker compose stop</code> shuts it down gracefully.</li>
 </ul>
@@ -115,7 +115,7 @@ exec uvicorn app.main:app --host 0.0.0.0 --port 8000</code></pre>
 <h2>3. uvicorn imports app.main</h2>
 <p>Importing the module runs its top level, in this order:</p>
 <ol>
-  <li><strong>Imports</strong>: <code>app.core.db</code> defines <code>Base</code> and <code>get_engine()</code> but connects to nothing. Importing <code>app.instrument.router</code> pulls in the service, repository and <code>models.py</code>; defining the <code>InstrumentSource</code> class registers its table on <code>Base.metadata</code>.</li>
+  <li><strong>Imports</strong>: <code>app.db.engine</code> defines <code>get_engine()</code> but connects to nothing. Importing <code>app.instrument.router</code> pulls in the service and repository; the repository imports <code>app.db.models</code>, which imports every model module, and defining each class (<code>InstrumentSource</code>) registers its table on <code>Base.metadata</code> (<code>app.db.base</code>).</li>
   <li><strong><code>setup_logging()</code></strong> calls <code>get_settings()</code>, which reads the environment. A missing <code>DATABASE_URL</code> raises a validation error here, so the app fails fast at startup.</li>
   <li><strong><code>app = FastAPI(...)</code></strong>, then <code>app.include_router(instrument_router)</code> registers <code>POST /ingest</code> and <code>GET /instruments/{source}/{isin}</code>; <code>/health</code> is defined in <code>main.py</code>.</li>
 </ol>

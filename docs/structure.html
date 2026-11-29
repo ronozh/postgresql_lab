@@ -28,57 +28,63 @@
     </nav>
     <main>
 <h1>Code structure</h1>
-<p class="lead">Folders by feature, layers inside each feature, and dependencies that point one way.</p>
+<p class="lead">Business code in feature folders, every table in one place, and dependencies that point one way.</p>
 
 <h2>The folder tree</h2>
 <table>
   <tr><th>Path</th><th>Role</th></tr>
   <tr><td><code>app/main.py</code></td><td>Entry point: <code>setup_logging()</code>, create the FastAPI app, include feature routers, <code>/health</code>. No database work.</td></tr>
-  <tr><td colspan="2"><strong>app/core/</strong>: infrastructure shared by all features; imports nothing from features</td></tr>
+  <tr><td colspan="2"><strong>app/core/</strong>: configuration and logging; imports nothing from features</td></tr>
   <tr><td><code>core/config.py</code></td><td><code>Settings</code> (database_url, log_level, sql_echo) from environment variables, cached by <code>get_settings()</code>.</td></tr>
   <tr><td><code>core/logging.py</code></td><td><code>setup_logging()</code>: root logger to stdout; <code>SQL_ECHO=true</code> raises the <code>sqlalchemy.engine</code> logger to INFO.</td></tr>
-  <tr><td><code>core/db.py</code></td><td><code>Base</code> (DeclarativeBase) whose MetaData has the naming convention; <code>get_engine()</code>, created lazily and cached.</td></tr>
-  <tr><td colspan="2"><strong>app/instrument/</strong>: one feature, one folder</td></tr>
-  <tr><td><code>models.py</code></td><td><code>InstrumentSource(Base)</code>: the table definition. The target state for Alembic.</td></tr>
+  <tr><td colspan="2"><strong>app/db/</strong>: the database layer and every table; imports nothing from features (only <code>app.core.config</code>)</td></tr>
+  <tr><td><code>db/base.py</code></td><td><code>Base</code> (DeclarativeBase) whose MetaData carries the naming convention.</td></tr>
+  <tr><td><code>db/engine.py</code></td><td><code>get_engine()</code>: created on first use, cached, one per process.</td></tr>
+  <tr><td><code>db/models/__init__.py</code></td><td>Imports every model module and lists the classes in <code>__all__</code>. The one import Alembic and the ER diagram need.</td></tr>
+  <tr><td><code>db/models/instrument.py</code></td><td><code>InstrumentSource(Base)</code>: the instrument tables. One module per domain (later <code>price.py</code>, <code>audit.py</code>, …).</td></tr>
+  <tr><td colspan="2"><strong>app/instrument/</strong>: one feature, one folder, business code only</td></tr>
   <tr><td><code>schemas.py</code></td><td>Pydantic models crossing the API boundary: <code>IngestRequest</code>, <code>IngestResult</code>, <code>StoredInstrument</code>.</td></tr>
   <tr><td><code>router.py</code></td><td>HTTP only: parse the request, call the service, map domain errors to status codes. <code>get_instrument_service()</code> is the dependency.</td></tr>
   <tr><td><code>service.py</code></td><td><code>InstrumentService</code>: the business flow, and the transaction boundary (<code>engine.begin()</code> / <code>connect()</code>). Raises domain errors.</td></tr>
-  <tr><td><code>repository.py</code></td><td>SQL only: functions that take a <code>Connection</code> and run statements. Never commit.</td></tr>
+  <tr><td><code>repository.py</code></td><td>SQL only: functions that take a <code>Connection</code> and run statements on tables imported from <code>app.db.models</code>. Never commit.</td></tr>
   <tr><td><code>reader.py</code></td><td><code>read_jsonl()</code>: pure file parsing, no DB, no HTTP.</td></tr>
   <tr><td><code>errors.py</code></td><td>Domain exceptions: <code>InputFileNotFound</code>, <code>DuplicateInstrument</code>, <code>InstrumentNotFound</code>.</td></tr>
   <tr><td colspan="2"><strong>Around the app</strong></td></tr>
-  <tr><td><code>alembic/env.py</code>, <code>alembic.ini</code></td><td>Alembic runtime: URL from Settings, <code>target_metadata = Base.metadata</code>, imports every feature's models.</td></tr>
+  <tr><td><code>alembic/env.py</code>, <code>alembic.ini</code></td><td>Alembic runtime: URL from Settings, <code>target_metadata = Base.metadata</code>, one <code>import app.db.models</code> for every table.</td></tr>
   <tr><td><code>alembic/versions/</code></td><td>One file per schema change (baseline, then <code>add payload_hash</code>).</td></tr>
   <tr><td><code>scripts/entrypoint.sh</code></td><td>Container start: <code>alembic upgrade head</code>, then <code>exec uvicorn</code>.</td></tr>
-  <tr><td><code>scripts/gen_erd.py</code></td><td>Writes <code>docs/erd.mmd</code> and <code>docs/assets/erd.js</code> from the models (<code>make docs</code>).</td></tr>
+  <tr><td><code>scripts/gen_erd.py</code></td><td>Writes <code>docs/erd.mmd</code> and <code>docs/assets/erd.js</code> from <code>app.db.models</code> (<code>make docs</code>).</td></tr>
   <tr><td><code>tests/</code></td><td><code>unit/</code>, <code>api/</code>, <code>integration/</code>, each split by feature; <code>fixtures/&lt;feature&gt;/</code> holds data files. See <a href="testing.html">Testing</a>.</td></tr>
   <tr><td><code>data/</code></td><td>Sample input, mounted read-only into the container at <code>/data</code>.</td></tr>
   <tr><td><code>docs/</code></td><td>This site, the generated ER diagram, and vendored Mermaid.</td></tr>
   <tr><td><code>Dockerfile</code>, <code>docker-compose.yml</code></td><td>Image build; the <code>db</code> and <code>api</code> services with healthcheck and environment.</td></tr>
   <tr><td><code>requirements*.txt</code>, <code>pytest.ini</code>, <code>Makefile</code></td><td>Runtime and test dependencies, test markers and options, the <code>docs</code> target.</td></tr>
-  <tr><td><code>CLAUDE.md</code></td><td>The rules an AI assistant (and a human) should follow in this repo.</td></tr>
+  <tr><td><code>CLAUDE.md</code></td><td>The rules an AI assistant (and a human) should follow in this repo, including the growth rules below.</td></tr>
 </table>
 
 <h2>Dependency direction</h2>
 <figure class="diagram">
   <div class="canvas">
-    <svg viewBox="0 0 740 366" role="img" aria-label="Import direction: main.py includes the router; router calls service; service passes a connection to repository and parses with reader; repository runs statements on models; router, models and main depend on app/core, which imports nothing from features.">
+    <svg viewBox="0 0 740 472" role="img" aria-label="Import direction: main.py includes the router; router calls service; service passes a connection to repository and parses with reader; repository imports its tables from app/db/models; models subclass Base in app/db/base.py; router gets the engine from app/db/engine.py, which reads Settings from app/core/config.py. Alembic and the ER diagram script import app.db.models. app/db and app/core import nothing from features.">
       <defs>
         <marker id="st-arrow" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="7" markerHeight="7" orient="auto-start-reverse"><path d="M0,0 L10,5 L0,10 z" class="d-head"/></marker>
+        <marker id="st-arrow-accent" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="7" markerHeight="7" orient="auto-start-reverse"><path d="M0,0 L10,5 L0,10 z" class="d-head accent"/></marker>
       </defs>
 
-      <!-- groups -->
+      <!-- groups; titles sit where no arrow crosses the group's edge -->
       <rect class="d-group" x="180" y="20" width="552" height="176" rx="10"/>
       <text class="d-t d-mono d-b" x="196" y="42">app/instrument/</text>
-      <rect class="d-group" x="10" y="236" width="722" height="120" rx="10"/>
-      <!-- title at the right: the arrows into core cross the band's left side -->
-      <text class="d-t" x="718" y="256" text-anchor="end"><tspan class="d-mono d-b">app/core/</tspan><tspan class="d-m"> · imports nothing from features</tspan></text>
+      <rect class="d-group" x="180" y="236" width="552" height="100" rx="10"/>
+      <text class="d-t" x="290" y="256"><tspan class="d-mono d-b">app/db/</tspan><tspan class="d-m"> · imports nothing from features</tspan></text>
+      <rect class="d-group" x="10" y="372" width="590" height="90" rx="10"/>
+      <text class="d-t" x="290" y="392"><tspan class="d-mono d-b">app/core/</tspan><tspan class="d-m"> · imports nothing from features</tspan></text>
 
-      <!-- row 1 -->
+      <!-- entry point -->
       <rect class="d-box" x="20" y="60" width="110" height="44" rx="6"/>
       <text class="d-t d-mono d-b" x="75" y="79" text-anchor="middle">main.py</text>
       <text class="d-m" x="75" y="95" text-anchor="middle">app, /health</text>
 
+      <!-- feature: business code only -->
       <rect class="d-box" x="200" y="60" width="120" height="44" rx="6"/>
       <text class="d-t d-mono d-b" x="260" y="79" text-anchor="middle">router.py</text>
       <text class="d-m" x="260" y="95" text-anchor="middle">HTTP only</text>
@@ -91,27 +97,36 @@
       <text class="d-t d-mono d-b" x="660" y="79" text-anchor="middle">repository.py</text>
       <text class="d-m" x="660" y="95" text-anchor="middle">SQL only</text>
 
-      <!-- row 2 -->
       <rect class="d-box" x="400" y="136" width="120" height="44" rx="6"/>
       <text class="d-t d-mono d-b" x="460" y="155" text-anchor="middle">reader.py</text>
       <text class="d-m" x="460" y="171" text-anchor="middle">parses JSONL</text>
 
-      <rect class="d-box" x="600" y="136" width="120" height="44" rx="6"/>
-      <text class="d-t d-mono d-b" x="660" y="155" text-anchor="middle">models.py</text>
-      <text class="d-m" x="660" y="171" text-anchor="middle">InstrumentSource</text>
+      <!-- db: every table in one place -->
+      <rect class="d-box" x="200" y="262" width="120" height="44" rx="6"/>
+      <text class="d-t d-mono d-b" x="260" y="281" text-anchor="middle">engine.py</text>
+      <text class="d-m" x="260" y="297" text-anchor="middle">get_engine()</text>
+
+      <rect class="d-box" x="400" y="262" width="100" height="44" rx="6"/>
+      <text class="d-t d-mono d-b" x="450" y="281" text-anchor="middle">base.py</text>
+      <text class="d-m" x="450" y="297" text-anchor="middle">Base + naming</text>
+
+      <rect class="d-accent" x="600" y="262" width="120" height="44" rx="6"/>
+      <text class="d-t d-mono d-b" x="660" y="281" text-anchor="middle">models/</text>
+      <text class="d-m" x="660" y="297" text-anchor="middle">every table</text>
 
       <!-- core -->
-      <rect class="d-box" x="20" y="262" width="110" height="40" rx="6"/>
-      <text class="d-t d-mono d-b" x="75" y="279" text-anchor="middle">logging.py</text>
-      <text class="d-m" x="75" y="294" text-anchor="middle">stdout format</text>
+      <rect class="d-box" x="20" y="402" width="110" height="44" rx="6"/>
+      <text class="d-t d-mono d-b" x="75" y="421" text-anchor="middle">logging.py</text>
+      <text class="d-m" x="75" y="437" text-anchor="middle">stdout format</text>
 
-      <rect class="d-box" x="200" y="262" width="320" height="40" rx="6"/>
-      <text class="d-t d-mono d-b" x="360" y="279" text-anchor="middle">db.py</text>
-      <text class="d-m" x="360" y="294" text-anchor="middle">Base (naming convention) · get_engine()</text>
+      <rect class="d-box" x="200" y="402" width="120" height="44" rx="6"/>
+      <text class="d-t d-mono d-b" x="260" y="421" text-anchor="middle">config.py</text>
+      <text class="d-m" x="260" y="437" text-anchor="middle">Settings from env</text>
 
-      <rect class="d-box" x="600" y="262" width="120" height="40" rx="6"/>
-      <text class="d-t d-mono d-b" x="660" y="279" text-anchor="middle">config.py</text>
-      <text class="d-m" x="660" y="294" text-anchor="middle">Settings from env</text>
+      <!-- outside the app: the two tools that need every table -->
+      <rect class="d-box" x="612" y="402" width="120" height="44" rx="6"/>
+      <text class="d-t d-mono d-b" x="672" y="421" text-anchor="middle">alembic/env.py</text>
+      <text class="d-m d-mono" x="672" y="437" text-anchor="middle">gen_erd.py</text>
 
       <!-- edges inside the feature -->
       <line class="d-edge" x1="130" y1="82" x2="198" y2="82" marker-end="url(#st-arrow)"/>
@@ -122,48 +137,73 @@
       <text class="d-l" x="560" y="75" text-anchor="middle">passes conn</text>
       <line class="d-edge" x1="460" y1="104" x2="460" y2="134" marker-end="url(#st-arrow)"/>
       <text class="d-l" x="468" y="123">parses with</text>
-      <line class="d-edge" x1="660" y1="104" x2="660" y2="134" marker-end="url(#st-arrow)"/>
-      <text class="d-l" x="652" y="123" text-anchor="end">statements on</text>
 
-      <!-- edges down into core -->
-      <line class="d-edge" x1="75" y1="104" x2="75" y2="260" marker-end="url(#st-arrow)"/>
+      <!-- edges down into db and core -->
+      <line class="d-edge" x1="75" y1="104" x2="75" y2="400" marker-end="url(#st-arrow)"/>
       <text class="d-l" x="83" y="222">setup_logging()</text>
       <line class="d-edge" x1="260" y1="104" x2="260" y2="260" marker-end="url(#st-arrow)"/>
       <text class="d-l" x="268" y="222">get_engine()</text>
-      <polyline class="d-edge" points="660,180 660,214 440,214 440,260" marker-end="url(#st-arrow)"/>
-      <text class="d-l" x="550" y="208" text-anchor="middle">subclasses Base</text>
-      <line class="d-edge" x1="520" y1="282" x2="598" y2="282" marker-end="url(#st-arrow)"/>
-      <text class="d-l" x="560" y="275" text-anchor="middle">reads</text>
-      <polyline class="d-edge" points="75,302 75,330 660,330 660,304" marker-end="url(#st-arrow)"/>
-      <text class="d-l" x="368" y="325" text-anchor="middle">reads</text>
+      <line class="d-edge" x1="660" y1="104" x2="660" y2="260" marker-end="url(#st-arrow)"/>
+      <text class="d-l" x="652" y="222" text-anchor="end">imports its tables</text>
+      <line class="d-edge" x1="600" y1="284" x2="502" y2="284" marker-end="url(#st-arrow)"/>
+      <text class="d-l" x="551" y="277" text-anchor="middle">subclass Base</text>
+      <line class="d-edge" x1="260" y1="306" x2="260" y2="400" marker-end="url(#st-arrow)"/>
+      <text class="d-l" x="268" y="356">reads Settings</text>
+      <line class="d-edge" x1="130" y1="424" x2="198" y2="424" marker-end="url(#st-arrow)"/>
+      <text class="d-l" x="164" y="417" text-anchor="middle">reads</text>
+      <line class="d-edge accent" x1="672" y1="402" x2="672" y2="308" marker-end="url(#st-arrow-accent)"/>
+      <text class="d-l d-c-accent" x="664" y="356" text-anchor="end">import app.db.models</text>
     </svg>
   </div>
-  <figcaption>Arrows point from the importer to what it imports. Every arrow goes right or down; nothing in <code>app/core/</code> points back up into a feature.</figcaption>
+  <figcaption>Arrows point from the importer to what it imports. Business code stays in the feature folder; every table lives in <code>app/db/models/</code>, which Alembic and the ER diagram reach with one import. Nothing in <code>app/db/</code> or <code>app/core/</code> points back up into a feature.</figcaption>
 </figure>
-<p>Arrows mean "imports". Each layer knows only the layer below it:</p>
+<p>Each layer knows only the layer below it:</p>
 <ul>
   <li><strong>Router</strong> knows status codes and schemas, nothing about SQL. It catches domain errors and maps them: <code>InputFileNotFound</code> → 404, <code>DuplicateInstrument</code> → 409, <code>InstrumentNotFound</code> → 404.</li>
   <li><strong>Service</strong> decides what happens and owns the transaction. It never raises <code>HTTPException</code>, so a CLI or batch job could reuse it unchanged.</li>
   <li><strong>Repository</strong> runs statements on the Connection it is given and never commits. It is the only place to change when comparing insert strategies (bulk insert vs <code>ON CONFLICT</code> vs <code>COPY</code>).</li>
-  <li><strong>core</strong> imports nothing from features, so it can never become tangled with business code.</li>
+  <li><strong>app/db/</strong> and <strong>app/core/</strong> import nothing from features, so infrastructure can never become tangled with business code.</li>
+</ul>
+
+<h2>Why all tables live in app/db/models/</h2>
+<ul>
+  <li><strong>One view of the database.</strong> Opening one folder shows every table. The system will have many related tables (instruments, raw and golden prices, exceptions, audit, configuration); seeing them together matters more than keeping each next to its feature.</li>
+  <li><strong>Nothing gets missed.</strong> Alembic and the ER diagram import the single package <code>app.db.models</code>, whose <code>__init__.py</code> imports every model module. Before, each feature's <code>models.py</code> had to be remembered in <code>alembic/env.py</code>, and forgetting one made autogenerate draft a <code>DROP TABLE</code>.</li>
+  <li><strong>Guarded by a test.</strong> <code>tests/unit/test_db_models.py</code> fails if a module in <code>app/db/models/</code> isn't imported by <code>__init__.py</code>, or if a table or model class is defined anywhere else.</li>
+  <li><strong>Business code stays by feature.</strong> Only the table definitions moved; router, service, repository, reader and errors stay in the feature folder.</li>
 </ul>
 
 <h2>The cross-feature rule</h2>
-<div class="note">A feature may call another feature <strong>only through its service or repository functions</strong>. Never import another feature's internals (reader, router, schemas, errors). No import cycles. <code>core</code> imports nothing from features.</div>
-<p>Why: a feature's internals can change freely as long as its service and repository functions keep their contract. If <code>price</code> imported <code>instrument.reader</code> directly, a harmless refactor in one feature would break the other.</p>
+<div class="note">A feature may call another feature <strong>only through its service or repository functions</strong>. Never import another feature's internals (reader, router, schemas, errors). Dependencies point one way, with no import cycles. <code>app/db/</code> and <code>app/core/</code> import nothing from features.</div>
+<p>Why: a feature's internals can change freely as long as its service and repository functions keep their contract. If <code>price</code> imported <code>instrument.reader</code> directly, a harmless refactor in one feature would break the other. Tables are shared through <code>app.db.models</code>, so reading another domain's table never requires importing that feature.</p>
+
+<h2>Adding a new table</h2>
+<ol>
+  <li>Add the class to <code>app/db/models/&lt;domain&gt;.py</code> (a new module for a new domain), on <code>Base</code>, with explicit column types. Don't name constraints by hand; the naming convention does it.</li>
+  <li>For a new module, import it in <code>app/db/models/__init__.py</code> and add the classes to <code>__all__</code>. <code>test_db_models.py</code> fails until you do.</li>
+  <li>Generate the migration, <strong>review it</strong>, apply it, and confirm <code>alembic check</code> is clean (see <a href="migrations.html">Migrations</a>). Nothing to add to <code>alembic/env.py</code>.</li>
+  <li>Run <code>make docs</code> to regenerate the ER diagram.</li>
+</ol>
 
 <h2>Adding a new feature (e.g. price), step by step</h2>
 <ol>
   <li><strong>Start with a failing test</strong> for the first behaviour (see <a href="tdd.html">TDD workflow</a>).</li>
-  <li>Create <code>app/price/</code> with the same files as <code>app/instrument/</code>: <code>models.py</code>, <code>schemas.py</code>, <code>router.py</code>, <code>service.py</code>, <code>repository.py</code>, <code>errors.py</code> (and <code>reader.py</code> if it parses files), plus an empty <code>__init__.py</code>.</li>
-  <li>Define the table in <code>models.py</code> as a class on <code>Base</code>. Don't name constraints by hand; the naming convention does it.</li>
-  <li>Add <code>import app.price.models</code> to <code>alembic/env.py</code>. Without it, autogenerate can't see the new table.</li>
-  <li>Generate the migration, <strong>review it</strong>, apply it, and confirm <code>alembic check</code> is clean (see <a href="migrations.html">Migrations</a>).</li>
-  <li>Run <code>make docs</code> to regenerate the ER diagram (the script discovers <code>app/*/models.py</code> by itself).</li>
+  <li>Create <code>app/price/</code> with the same files as <code>app/instrument/</code>: <code>schemas.py</code>, <code>router.py</code>, <code>service.py</code>, <code>repository.py</code>, <code>errors.py</code> (and <code>reader.py</code> if it parses files), plus an empty <code>__init__.py</code>. No <code>models.py</code>.</li>
+  <li>Put its tables in <code>app/db/models/price.py</code>, as in "Adding a new table" above. The repository imports them with <code>from app.db.models import RawPrice</code>.</li>
   <li>Include the router in <code>app/main.py</code>: <code>app.include_router(price_router)</code>.</li>
   <li>Put tests in <code>tests/unit/price/</code>, <code>tests/api/price/</code>, <code>tests/integration/price/</code>, and data files in <code>tests/fixtures/price/</code>. File names may repeat across features.</li>
   <li>Update this site where structure, endpoints or workflow changed. Done when <code>.venv/bin/pytest</code> passes.</li>
 </ol>
+
+<h2>How the project will grow</h2>
+<p>Rules for later, recorded so future changes (by people or AI) keep the shape. None of these exist yet; they are built only when needed.</p>
+<ul>
+  <li><strong>Flat features, split when big.</strong> A feature folder stays flat; a file that outgrows itself becomes a same-named subfolder (e.g. <code>reader.py</code> → <code>parsers/</code> with one parser per vendor).</li>
+  <li><strong>Non-HTTP entry points</strong> (scheduled jobs, queue consumers): a thin <code>jobs.py</code> in the feature that calls the same service.</li>
+  <li><strong>Multi-feature actions:</strong> the top-level service opens the transaction and passes the same <code>Connection</code> to the other features' repository functions, so one business action is still one transaction.</li>
+  <li><strong>Pluggable implementations</strong> (mappers, check rules, handlers, publishers) are looked up by key from a registry, one file per implementation, never if/else chains.</li>
+  <li><strong>Separate read and write APIs</strong> may later run as separate containers from the same image. Routers stay thin, so splitting means separate read/write routers plus a second entry module, with no service changes.</li>
+</ul>
 
       <footer class="pager">
         <a href="index.html">← Overview</a>

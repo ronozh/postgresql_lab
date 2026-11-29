@@ -86,9 +86,10 @@ database volume.
 ```
 app/
   main.py              create the app, include routers, /health
-  core/                config, logging, engine + declarative Base (naming convention)
-  instrument/          models, schemas, router, service, repository, reader, errors
-alembic/               env.py + versions/ (one file per schema change)
+  core/                config, logging
+  db/                  base.py (Base + naming convention), engine.py, models/ (every table)
+  instrument/          schemas, router, service, repository, reader, errors
+alembic/               env.py (one `import app.db.models`) + versions/
 scripts/entrypoint.sh  alembic upgrade head, then uvicorn
 scripts/gen_erd.py     ER diagram from the models (make docs)
 docs/                  offline HTML docs + generated erd.mmd
@@ -97,11 +98,16 @@ tests/                 unit/<feature>/  api/<feature>/  integration/<feature>/  
 
 Why this shape:
 
-- **Folders by feature, not by technical layer.** Everything about
+- **Folders by feature, not by technical layer.** The business code for
   instruments lives in `app/instrument/`; a future `app/price/` copies the
-  same files. Shared infrastructure lives in `app/core/`. Dependencies point
-  one way: router → service → repository → core. Core imports nothing from
-  features.
+  same files. Dependencies point one way: router → service → repository →
+  `app/db` → `app/core`. Neither `app/db/` nor `app/core/` imports anything
+  from features.
+- **Every table in one place: `app/db/models/`.** One module per domain, all
+  imported by `app/db/models/__init__.py`. Opening one folder shows the whole
+  schema, and Alembic and the ER diagram need just one import.
+  `tests/unit/test_db_models.py` fails if a module isn't imported there or a
+  table is defined anywhere else.
 - **Router: HTTP only.** It knows status codes and Pydantic schemas, nothing
   about SQL. It maps domain errors to HTTP: `InputFileNotFound` → 404,
   `DuplicateInstrument` → 409.
@@ -155,7 +161,8 @@ Ways to view it:
 
 ### How Alembic works
 
-- `models.py` describes the **target** schema.
+- `app/db/models/` describes the **target** schema. `alembic/env.py` sees
+  every table through one `import app.db.models`.
 - Each file in `alembic/versions/` is **one step** from the previous version,
   with an `upgrade()` and a `downgrade()`. The steps are chained by revision
   ids: each file's `down_revision` names its parent.
@@ -168,7 +175,8 @@ Ways to view it:
 ### Everyday workflow
 
 ```bash
-# 1. Edit app/<feature>/models.py
+# 1. Edit app/db/models/<domain>.py (a new module also needs one import in
+#    app/db/models/__init__.py; tests/unit/test_db_models.py checks it)
 # 2. Draft a migration. Mount the repo so the new file lands in alembic/versions/:
 docker compose run --rm -v "$PWD:/code" api alembic revision --autogenerate -m "add something"
 # 3. Read and fix the generated file (see below), then apply it:
@@ -201,7 +209,7 @@ Always read the file before `upgrade head`. `alembic check` (no differences
 between models and DB) is a useful last check.
 
 Constraint names come from the naming convention on `Base.metadata`
-(`app/core/db.py`). Without it, Postgres invents names, and later migrations
+(`app/db/base.py`). Without it, Postgres invents names, and later migrations
 that drop or alter a constraint must guess them.
 
 ### Migrations on startup
