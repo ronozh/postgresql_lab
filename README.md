@@ -1,8 +1,14 @@
 # postgresql_lab
 
 A learning project: `POST /ingest` reads a JSONL file of bonds and writes the
-rows into PostgreSQL. It runs on FastAPI (sync), SQLAlchemy 2.0 Core,
-psycopg 3, Alembic and Docker Compose.
+rows into PostgreSQL, and `GET /instruments/{source}/{isin}` reads one back.
+It runs on FastAPI (sync), SQLAlchemy 2.0 (declarative models, Core-style
+statements), psycopg 3, Alembic and Docker Compose.
+
+**Full documentation:** open [`docs/index.html`](docs/index.html) in a
+browser. It works offline and covers the structure, bootstrap, request
+lifecycle, API, data model, migrations, testing and the TDD workflow. This
+README is the short practical version.
 
 ## Quick start
 
@@ -42,6 +48,15 @@ docker compose exec db psql -U lab -d lab -c "
 
 `->>` extracts a JSONB field as text. `->` would return it as JSONB.
 
+Or read one row back through the API:
+
+```bash
+curl -s localhost:8000/instruments/VENDOR_A/AU0000ACGB03
+# {"isin":"AU0000ACGB03","source":"VENDOR_A","payload":{...},"received_at":"..."}
+curl -s localhost:8000/instruments/VENDOR_B/AU0000ACGB03
+# 404 {"detail":"Instrument not found: source=VENDOR_B isin=AU0000ACGB03"}
+```
+
 ### Ingesting the same file twice fails, and that's correct
 
 ```bash
@@ -71,10 +86,12 @@ database volume.
 ```
 app/
   main.py              create the app, include routers, /health
-  core/                config, logging, engine + shared MetaData
+  core/                config, logging, engine + declarative Base (naming convention)
   instrument/          models, schemas, router, service, repository, reader, errors
 alembic/               env.py + versions/ (one file per schema change)
 scripts/entrypoint.sh  alembic upgrade head, then uvicorn
+scripts/gen_erd.py     ER diagram from the models (make docs)
+docs/                  offline HTML docs + generated erd.mmd
 tests/                 unit/<feature>/  api/<feature>/  integration/<feature>/  fixtures/<feature>/
 ```
 
@@ -183,7 +200,7 @@ difference as a script. It is a draft, not a decision:
 Always read the file before `upgrade head`. `alembic check` (no differences
 between models and DB) is a useful last check.
 
-Constraint names come from the naming convention on the shared `MetaData`
+Constraint names come from the naming convention on `Base.metadata`
 (`app/core/db.py`). Without it, Postgres invents names, and later migrations
 that drop or alter a constraint must guess them.
 

@@ -1,0 +1,104 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>TDD workflow · postgresql_lab</title>
+  <link rel="stylesheet" href="assets/style.css">
+  <script src="assets/mermaid.min.js" defer></script>
+  <script src="assets/docs.js" defer></script>
+</head>
+<body>
+  <header class="top">
+    <a class="brand" href="index.html">postgresql_lab</a>
+    <span class="tag">project documentation · opens offline</span>
+  </header>
+  <div class="layout">
+    <nav class="side" aria-label="Pages">
+      <ol>
+      <li><a href="index.html">Overview</a></li>
+      <li><a href="structure.html">Code structure</a></li>
+      <li><a href="bootstrap.html">Bootstrap and entry point</a></li>
+      <li><a href="request-lifecycle.html">Request lifecycle</a></li>
+      <li><a href="api.html">API reference</a></li>
+      <li><a href="data-model.html">Data model</a></li>
+      <li><a href="migrations.html">Migrations</a></li>
+      <li><a href="testing.html">Testing</a></li>
+      <li><a href="tdd.html" class="current" aria-current="page">TDD workflow</a></li>
+      <li><a href="glossary.html">Glossary</a></li>
+      </ol>
+    </nav>
+    <main>
+<h1>TDD workflow</h1>
+<p class="lead">With an AI assistant writing much of the code, a fast, trustworthy test suite is the safety net. Every change starts with a failing test and ends with the whole suite green, so regressions are caught immediately.</p>
+
+<h2>Red → green → refactor</h2>
+<pre class="mermaid">
+flowchart LR
+  red["RED<br/>write a test for the next<br/>behaviour; watch it fail"] --> green["GREEN<br/>write the minimum code<br/>to make it pass"]
+  green --> refactor["REFACTOR<br/>tidy names and duplication;<br/>the suite stays green"]
+  refactor --> red
+</pre>
+<ul>
+  <li><strong>Red.</strong> Write one test for the next small behaviour, at the lowest level that can express it. Run it and <em>see it fail for the right reason</em>. A test that has never failed proves nothing.</li>
+  <li><strong>Green.</strong> Write the least code that makes it pass, even if it looks naive. The next test pushes the design further.</li>
+  <li><strong>Refactor.</strong> With everything green, improve the code (and the tests) without changing behaviour. Run the suite after each change.</li>
+</ul>
+
+<h2>Worked example: GET /instruments/{source}/{isin}</h2>
+<p>The feature: read back one stored instrument (isin, source, payload, received_at), 404 if not found. Built in five commits; <code>git log --oneline</code> shows the cycle.</p>
+
+<h3>1. <span class="red">Red</span> (API) · <code>f273e56</code> <em>test: GET /instruments/{source}/{isin} API contract (red)</em></h3>
+<p>Two API tests with a fake service: 200 with the four fields and the right arguments passed to the service; 404 with a specific <code>detail</code>.</p>
+<pre><code>$ .venv/bin/pytest tests/api/instrument/test_get_instrument_api.py
+E   ImportError: cannot import name 'InstrumentNotFound' from 'app.instrument.errors'
+Interrupted: 1 error during collection</code></pre>
+<div class="note"><strong>Lesson:</strong> the 404 test asserts the <em>body</em>, not just the status. Before the route existed, FastAPI already answered 404 <code>{"detail": "Not Found"}</code>; a status-only test would have passed for the wrong reason.</div>
+
+<h3>2. <span class="green">Green</span> (API) · <code>24cc042</code> <em>feat: GET /instruments/{source}/{isin} endpoint (green, API)</em></h3>
+<p>Only what the API tests demand: <code>InstrumentNotFound</code>, the <code>StoredInstrument</code> schema, the route mapping the error to 404, and a service method that is just a signature raising <code>NotImplementedError</code> (the API tests use a fake).</p>
+<pre><code>$ .venv/bin/pytest tests/api/instrument/test_get_instrument_api.py
+2 passed
+$ .venv/bin/pytest
+20 passed</code></pre>
+
+<h3>3. <span class="red">Red</span> (integration) · <code>6e687f6</code> <em>test: read one instrument through the real service and DB (red)</em></h3>
+<p>Ingest the fixture file, read one ISIN back (original payload, timezone-aware <code>received_at</code>); the same ISIN under another source, and an unknown ISIN, raise <code>InstrumentNotFound</code>.</p>
+<pre><code>$ .venv/bin/pytest tests/integration/instrument/test_get_instrument.py
+E       NotImplementedError
+3 failed</code></pre>
+<p>A better red than step 1: the test runs and fails on the missing <em>behaviour</em>, not on missing code.</p>
+
+<h3>4. <span class="green">Green</span> (integration) · <code>29918da</code> <em>feat: read one instrument from the database (green, integration)</em></h3>
+<p><code>repository.get_instrument(conn, source, isin)</code>: a Core-style <code>select</code> returning a row mapping or <code>None</code>. The service reads on <code>engine.connect()</code> (nothing to commit) and raises <code>InstrumentNotFound</code> when there is no row.</p>
+<pre><code>$ .venv/bin/pytest tests/integration/instrument/test_get_instrument.py
+3 passed
+$ .venv/bin/pytest
+23 passed</code></pre>
+
+<h3>5. Refactor · <code>ec1b673</code> <em>refactor: share the API test fake and client via conftest</em></h3>
+<p>Both API test files had their own fake service and client fixture. One <code>FakeService</code> and the <code>client</code> / <code>fake_service</code> fixtures moved to <code>tests/api/instrument/conftest.py</code>. All 15 assert lines were compared before and after: identical apart from a variable rename.</p>
+<pre><code>$ .venv/bin/pytest
+23 passed</code></pre>
+
+<h2>Checklist for every change (including AI-assisted ones)</h2>
+<ol>
+  <li><strong>Write or update the failing test first</strong>, at the lowest level that can express the behaviour. Run it; check it fails, and fails for the reason you expect.</li>
+  <li><strong>Implement the minimum</strong> to pass. Don't add behaviour no test asks for.</li>
+  <li><strong>Run the full suite</strong> (<code>.venv/bin/pytest</code>, all levels), not only the new test.</li>
+  <li><strong>Refactor only when green</strong>, and re-run the suite after each step.</li>
+  <li><strong>Never delete or weaken a test to make it pass</strong> (loosening an assertion, adding a skip, catching the error). If a test seems wrong, stop and ask.</li>
+  <li>After a schema change: new reviewed migration, <code>alembic check</code> clean, <code>make docs</code>.</li>
+  <li>Update this site and <code>CLAUDE.md</code> when structure, endpoints or workflow change.</li>
+  <li>Small commits whose messages say what was red or green, so the history tells the story.</li>
+</ol>
+<div class="note">For AI assistants these rules are in <code>CLAUDE.md</code>, so they apply by default. When reviewing AI-written changes, read the tests first: they say what the change claims to do.</div>
+
+      <footer class="pager">
+        <a href="testing.html">← Testing</a>
+        <a href="glossary.html">Glossary →</a>
+      </footer>
+    </main>
+  </div>
+</body>
+</html>

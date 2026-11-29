@@ -1,0 +1,91 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>Bootstrap and entry point · postgresql_lab</title>
+  <link rel="stylesheet" href="assets/style.css">
+  <script src="assets/mermaid.min.js" defer></script>
+  <script src="assets/docs.js" defer></script>
+</head>
+<body>
+  <header class="top">
+    <a class="brand" href="index.html">postgresql_lab</a>
+    <span class="tag">project documentation · opens offline</span>
+  </header>
+  <div class="layout">
+    <nav class="side" aria-label="Pages">
+      <ol>
+      <li><a href="index.html">Overview</a></li>
+      <li><a href="structure.html">Code structure</a></li>
+      <li><a href="bootstrap.html" class="current" aria-current="page">Bootstrap and entry point</a></li>
+      <li><a href="request-lifecycle.html">Request lifecycle</a></li>
+      <li><a href="api.html">API reference</a></li>
+      <li><a href="data-model.html">Data model</a></li>
+      <li><a href="migrations.html">Migrations</a></li>
+      <li><a href="testing.html">Testing</a></li>
+      <li><a href="tdd.html">TDD workflow</a></li>
+      <li><a href="glossary.html">Glossary</a></li>
+      </ol>
+    </nav>
+    <main>
+<h1>Bootstrap and entry point</h1>
+<p class="lead">What happens between <code>docker compose up</code> and the first answered request.</p>
+
+<pre class="mermaid">
+flowchart TD
+  up["docker compose up --build"] --> db["db: postgres:16 starts"]
+  db --> hc{"healthcheck<br/>pg_isready -h 127.0.0.1"}
+  hc -- "not ready: retry every 2s" --> hc
+  hc -- healthy --> api["api container starts<br/>CMD sh scripts/entrypoint.sh"]
+  api --> mig["alembic upgrade head<br/>apply missing migrations"]
+  mig -- "fails: set -e stops here" --> stop["container exits"]
+  mig -- ok --> uv["exec uvicorn app.main:app<br/>(PID 1)"]
+  uv --> imp["import app.main<br/>settings, logging, routers"]
+  imp --> ready["listening on :8000"]
+  ready --> req["first request<br/>get_engine() creates the pool"]
+</pre>
+
+<h2>1. The database becomes healthy</h2>
+<p>Compose starts <code>db</code> first. Its healthcheck runs <code>pg_isready -h 127.0.0.1 -U lab -d lab</code> every 2 seconds, up to 15 times. The <code>-h 127.0.0.1</code> forces a TCP check: on first boot the image runs a temporary server on the Unix socket only, for init scripts, and a socket check could say "ready" during that window.</p>
+<p>The <code>api</code> service has <code>depends_on: db: condition: service_healthy</code>, so it doesn't start until the check passes. Otherwise the migrations could race Postgres's startup.</p>
+
+<h2>2. entrypoint.sh migrates, then hands over</h2>
+<pre><code>set -e
+alembic upgrade head
+exec uvicorn app.main:app --host 0.0.0.0 --port 8000</code></pre>
+<ul>
+  <li><code>alembic upgrade head</code> reads <code>alembic.ini</code>, runs <code>alembic/env.py</code> (which loads Settings and the models), compares the database's <code>alembic_version</code> with the newest revision, and applies the missing steps, each in a transaction. If the database is already at head it does nothing.</li>
+  <li><code>set -e</code>: if a migration fails, the script stops and the API never starts on a half-migrated schema.</li>
+  <li><code>exec</code> replaces the shell with uvicorn, so uvicorn is PID 1 and receives Docker's SIGTERM directly; <code>docker compose stop</code> shuts it down gracefully.</li>
+</ul>
+<div class="note">This is fine for one container. With several replicas, run <code>alembic upgrade head</code> once as a separate job before rolling out the app (see <a href="migrations.html">Migrations</a>).</div>
+
+<h2>3. uvicorn imports app.main</h2>
+<p>Importing the module runs its top level, in this order:</p>
+<ol>
+  <li><strong>Imports</strong>: <code>app.core.db</code> defines <code>Base</code> and <code>get_engine()</code> but connects to nothing. Importing <code>app.instrument.router</code> pulls in the service, repository and <code>models.py</code>; defining the <code>InstrumentSource</code> class registers its table on <code>Base.metadata</code>.</li>
+  <li><strong><code>setup_logging()</code></strong> calls <code>get_settings()</code>, which reads the environment. A missing <code>DATABASE_URL</code> raises a validation error here, so the app fails fast at startup.</li>
+  <li><strong><code>app = FastAPI(...)</code></strong>, then <code>app.include_router(instrument_router)</code> registers <code>POST /ingest</code> and <code>GET /instruments/{source}/{isin}</code>; <code>/health</code> is defined in <code>main.py</code>.</li>
+</ol>
+<p>No schema work and no connection happen at import time. That is also why the unit and API tests can import the app without a database.</p>
+
+<h2>4. The first request</h2>
+<p>The engine is created lazily: the first request that needs it (through <code>Depends(get_instrument_service)</code> or <code>Depends(get_engine)</code>) calls <code>get_engine()</code>, which builds the engine and its connection pool once and caches it (<code>@lru_cache</code>). The first statement opens the first real connection. <code>pool_pre_ping=True</code> tests a pooled connection before each use, so a Postgres restart doesn't surface as a random error.</p>
+
+<h2>Configuration</h2>
+<table>
+  <tr><th>Variable</th><th>Default</th><th>Effect</th></tr>
+  <tr><td><code>DATABASE_URL</code></td><td>required</td><td>Used by the app and by Alembic (<code>env.py</code>), so both always target the same database. In Compose: <code>postgresql+psycopg://lab:lab@db:5432/lab</code>.</td></tr>
+  <tr><td><code>LOG_LEVEL</code></td><td><code>INFO</code></td><td>Root log level. Format: <code>time level logger: message</code>, to stdout.</td></tr>
+  <tr><td><code>SQL_ECHO</code></td><td><code>false</code></td><td><code>true</code> logs every SQL statement SQLAlchemy sends, through the same format.</td></tr>
+</table>
+
+      <footer class="pager">
+        <a href="structure.html">← Code structure</a>
+        <a href="request-lifecycle.html">Request lifecycle →</a>
+      </footer>
+    </main>
+  </div>
+</body>
+</html>

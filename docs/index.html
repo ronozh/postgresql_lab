@@ -1,0 +1,83 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>Overview · postgresql_lab</title>
+  <link rel="stylesheet" href="assets/style.css">
+</head>
+<body>
+  <header class="top">
+    <a class="brand" href="index.html">postgresql_lab</a>
+    <span class="tag">project documentation · opens offline</span>
+  </header>
+  <div class="layout">
+    <nav class="side" aria-label="Pages">
+      <ol>
+      <li><a href="index.html" class="current" aria-current="page">Overview</a></li>
+      <li><a href="structure.html">Code structure</a></li>
+      <li><a href="bootstrap.html">Bootstrap and entry point</a></li>
+      <li><a href="request-lifecycle.html">Request lifecycle</a></li>
+      <li><a href="api.html">API reference</a></li>
+      <li><a href="data-model.html">Data model</a></li>
+      <li><a href="migrations.html">Migrations</a></li>
+      <li><a href="testing.html">Testing</a></li>
+      <li><a href="tdd.html">TDD workflow</a></li>
+      <li><a href="glossary.html">Glossary</a></li>
+      </ol>
+    </nav>
+    <main>
+<h1>postgresql_lab</h1>
+<p class="lead">A learning project: load vendor instrument files (JSONL) into PostgreSQL through a small REST API, built the way a production service would be, but kept deliberately small.</p>
+
+<h2>What it does</h2>
+<ul>
+  <li><code>POST /ingest</code> reads a JSONL file of bonds (one JSON object per line) and inserts every valid line into the <code>instrument_source</code> table, <strong>in one transaction</strong>. Lines that aren't valid JSON, or have no <code>isin</code>, are skipped and counted.</li>
+  <li>Each row keeps the vendor's original object as JSONB, plus the source it came from. A unique key on <code>(isin, source)</code> allows one row per ISIN per vendor, so ingesting the same file twice is rejected (409) and rolled back as a whole.</li>
+  <li><code>GET /instruments/{source}/{isin}</code> reads one stored row back. <code>GET /health</code> checks the database connection.</li>
+</ul>
+<p>Everything runs with <code>docker compose up --build</code>: PostgreSQL 16, then the schema migrations, then the API on <a href="http://localhost:8000/docs">localhost:8000</a>.</p>
+
+<h2>The stack, and why each piece</h2>
+<table>
+  <tr><th>Piece</th><th>Why</th></tr>
+  <tr><td>Python 3.12, <strong>FastAPI with sync <code>def</code> endpoints</strong></td>
+      <td>One mental model: code runs top to bottom, no <code>await</code>. FastAPI runs sync endpoints in a thread pool, so a blocking database call doesn't freeze the server. Async would only pay off with thousands of concurrent, mostly-waiting requests.</td></tr>
+  <tr><td><strong>SQLAlchemy 2.0</strong>: declarative models + Core-style statements</td>
+      <td>Tables are defined as typed classes (<code>class InstrumentSource(Base)</code> with <code>Mapped</code> / <code>mapped_column</code>), the mainstream 2.0 style that editors and type checkers understand. Reads and writes are explicit statements (<code>insert(InstrumentSource)</code>, <code>select(...)</code>) run on a <code>Connection</code>: the SQL stays visible, and bulk work skips the ORM Session's per-object overhead.</td></tr>
+  <tr><td><strong>psycopg 3</strong> (<code>postgresql+psycopg://</code>)</td>
+      <td>The current, maintained PostgreSQL driver. Binary wheels (no system libraries in the image), proper server-side parameters, and fast <code>COPY</code> support for later experiments.</td></tr>
+  <tr><td><strong>PostgreSQL 16</strong></td>
+      <td>JSONB for storing vendor payloads as-is, transactional DDL (a failed migration leaves the schema untouched), <code>ON CONFLICT</code> for the upserts planned next.</td></tr>
+  <tr><td><strong>Alembic</strong></td>
+      <td>The schema is versioned like code: each change is a reviewed, reversible step, and every environment reaches the same state with <code>alembic upgrade head</code>.</td></tr>
+  <tr><td><strong>pydantic-settings</strong></td>
+      <td>Typed configuration from environment variables; a missing <code>DATABASE_URL</code> stops the app at startup instead of failing on the first request.</td></tr>
+  <tr><td><strong>pytest + testcontainers</strong></td>
+      <td>Fast tests for logic and HTTP, plus integration tests against a real, throwaway <code>postgres:16</code> container built by the real migrations, so the database rules (unique keys, rollbacks) are actually tested.</td></tr>
+  <tr><td><strong>Docker Compose</strong></td>
+      <td>One command starts the same database version and app image on any machine.</td></tr>
+</table>
+
+<h2>Principles</h2>
+<ul>
+  <li><strong>Clarity over cleverness.</strong> Small files, plain functions, comments that explain <em>why</em>.</li>
+  <li><strong>One business action = one transaction.</strong> A batch is accepted completely or not at all.</li>
+  <li><strong>Raw data is the source of truth.</strong> The original payload is stored unchanged; nothing is silently dropped or overwritten.</li>
+  <li><strong>Test first.</strong> Every behaviour change starts with a failing test, and is done only when the whole suite passes. See <a href="tdd.html">TDD workflow</a>.</li>
+</ul>
+
+<h2>Where it is going</h2>
+<p>The structure is built to grow without reshaping: re-ingestion that inserts new rows, updates changed ones and leaves identical ones alone (using <code>payload_hash</code>), and a second feature module for prices that copies the instrument module's layout.</p>
+
+<h2>Reading order</h2>
+<p>New to the code? Read <a href="structure.html">Code structure</a>, then <a href="bootstrap.html">Bootstrap</a> and <a href="request-lifecycle.html">Request lifecycle</a>. To change the schema, read <a href="migrations.html">Migrations</a>; before changing anything, read <a href="testing.html">Testing</a> and <a href="tdd.html">TDD workflow</a>.</p>
+
+      <footer class="pager">
+        <span></span>
+        <a href="structure.html">Code structure →</a>
+      </footer>
+    </main>
+  </div>
+</body>
+</html>

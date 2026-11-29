@@ -1,0 +1,92 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>API reference · postgresql_lab</title>
+  <link rel="stylesheet" href="assets/style.css">
+</head>
+<body>
+  <header class="top">
+    <a class="brand" href="index.html">postgresql_lab</a>
+    <span class="tag">project documentation · opens offline</span>
+  </header>
+  <div class="layout">
+    <nav class="side" aria-label="Pages">
+      <ol>
+      <li><a href="index.html">Overview</a></li>
+      <li><a href="structure.html">Code structure</a></li>
+      <li><a href="bootstrap.html">Bootstrap and entry point</a></li>
+      <li><a href="request-lifecycle.html">Request lifecycle</a></li>
+      <li><a href="api.html" class="current" aria-current="page">API reference</a></li>
+      <li><a href="data-model.html">Data model</a></li>
+      <li><a href="migrations.html">Migrations</a></li>
+      <li><a href="testing.html">Testing</a></li>
+      <li><a href="tdd.html">TDD workflow</a></li>
+      <li><a href="glossary.html">Glossary</a></li>
+      </ol>
+    </nav>
+    <main>
+<h1>API reference</h1>
+<p class="lead">Three endpoints, all JSON. The base URL with Docker Compose is <code>http://localhost:8000</code>.</p>
+<p>FastAPI also serves an interactive version of this page, generated from the code: <a href="http://localhost:8000/docs">/docs</a> (Swagger UI), <a href="http://localhost:8000/redoc">/redoc</a>, and the raw schema at <a href="http://localhost:8000/openapi.json">/openapi.json</a>. Those need the stack running; this page doesn't.</p>
+
+<h2 class="endpoint"><span class="method post">POST</span>/ingest</h2>
+<p>Read a JSONL file and insert every valid line into <code>instrument_source</code>, in one transaction.</p>
+<table>
+  <tr><th>Field</th><th>Type</th><th>Description</th></tr>
+  <tr><td><code>file_path</code></td><td>string, required</td><td>Path <em>inside the api container</em>. <code>./data</code> is mounted read-only at <code>/data</code>.</td></tr>
+  <tr><td><code>source</code></td><td>string, required</td><td>Who sent the file, e.g. <code>VENDOR_A</code>. Part of the unique key.</td></tr>
+</table>
+<pre><code>curl -s -X POST localhost:8000/ingest \
+  -H 'Content-Type: application/json' \
+  -d '{"file_path": "/data/bonds.jsonl", "source": "VENDOR_A"}'</code></pre>
+<table>
+  <tr><th>Status</th><th>When</th><th>Body</th></tr>
+  <tr><td>200</td><td>All valid rows inserted</td><td><code>{"lines_read": 10, "rows_inserted": 10, "lines_failed": 0}</code></td></tr>
+  <tr><td>404</td><td>No such file</td><td><code>{"detail": "File not found: /data/nope.jsonl"}</code></td></tr>
+  <tr><td>409</td><td>An <code>(isin, source)</code> already exists; nothing inserted</td><td><code>{"detail": "duplicate key value violates unique constraint \"uq_instrument_source_isin_source\"\nDETAIL:  Key (isin, source)=(AU0000ACGB01, VENDOR_A) already exists."}</code></td></tr>
+  <tr><td>422</td><td>A field is missing or not a string</td><td><code>{"detail": [{"type": "missing", "loc": ["body", "source"], "msg": "Field required", ...}]}</code></td></tr>
+</table>
+<p><code>lines_read</code> counts non-blank lines; <code>lines_failed</code> counts those skipped (invalid JSON, not an object, missing or empty <code>isin</code>); <code>rows_inserted</code> = <code>lines_read − lines_failed</code> on success.</p>
+
+<h2 class="endpoint"><span class="method">GET</span>/instruments/{source}/{isin}</h2>
+<p>Read one stored row. The path order is source first, matching the question "what did this vendor send for this ISIN?".</p>
+<pre><code>curl -s localhost:8000/instruments/VENDOR_A/AU0000ACGB03</code></pre>
+<table>
+  <tr><th>Status</th><th>When</th></tr>
+  <tr><td>200</td><td>A row exists for <code>(source, isin)</code></td></tr>
+  <tr><td>404</td><td>No row for that pair (the ISIN may exist under another source)</td></tr>
+</table>
+<pre><code>// 200
+{
+  "isin": "AU0000ACGB03",
+  "source": "VENDOR_A",
+  "payload": {
+    "isin": "AU0000ACGB03", "name": "ACGB 2.75% 21-Nov-2028", "issuer": "Commonwealth of Australia",
+    "currency": "AUD", "coupon_rate": 2.75, "maturity_date": "2028-11-21"
+  },
+  "received_at": "2026-11-29T10:10:13.000078Z"
+}
+
+// 404
+{"detail": "Instrument not found: source=VENDOR_B isin=AU0000ACGB03"}</code></pre>
+<div class="note"><code>payload</code> is equal to the original object, but its keys may come back in a different order: JSONB stores objects in its own key order. Compare payloads as data, not as text.</div>
+
+<h2 class="endpoint"><span class="method">GET</span>/health</h2>
+<p>Runs <code>SELECT 1</code> against the database: the process being up doesn't mean the database is reachable.</p>
+<pre><code>curl -s localhost:8000/health</code></pre>
+<table>
+  <tr><th>Status</th><th>Body</th></tr>
+  <tr><td>200</td><td><code>{"status": "ok", "database": "ok"}</code></td></tr>
+  <tr><td>503</td><td><code>{"detail": "database unavailable"}</code> (the error is logged with a traceback)</td></tr>
+</table>
+
+      <footer class="pager">
+        <a href="request-lifecycle.html">← Request lifecycle</a>
+        <a href="data-model.html">Data model →</a>
+      </footer>
+    </main>
+  </div>
+</body>
+</html>

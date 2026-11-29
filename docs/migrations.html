@@ -1,0 +1,99 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>Migrations · postgresql_lab</title>
+  <link rel="stylesheet" href="assets/style.css">
+  <script src="assets/mermaid.min.js" defer></script>
+  <script src="assets/docs.js" defer></script>
+</head>
+<body>
+  <header class="top">
+    <a class="brand" href="index.html">postgresql_lab</a>
+    <span class="tag">project documentation · opens offline</span>
+  </header>
+  <div class="layout">
+    <nav class="side" aria-label="Pages">
+      <ol>
+      <li><a href="index.html">Overview</a></li>
+      <li><a href="structure.html">Code structure</a></li>
+      <li><a href="bootstrap.html">Bootstrap and entry point</a></li>
+      <li><a href="request-lifecycle.html">Request lifecycle</a></li>
+      <li><a href="api.html">API reference</a></li>
+      <li><a href="data-model.html">Data model</a></li>
+      <li><a href="migrations.html" class="current" aria-current="page">Migrations</a></li>
+      <li><a href="testing.html">Testing</a></li>
+      <li><a href="tdd.html">TDD workflow</a></li>
+      <li><a href="glossary.html">Glossary</a></li>
+      </ol>
+    </nav>
+    <main>
+<h1>Migrations</h1>
+<p class="lead">The schema changes only through Alembic: reviewed, versioned, reversible steps. <code>create_all</code> is never used.</p>
+
+<h2>How Alembic works</h2>
+<pre class="mermaid">
+flowchart LR
+  base(("base")) -- "upgrade" --> r1["fe2e2408e1cd<br/>create instrument_source"]
+  r1 -- "upgrade" --> r2["e30053ee8741<br/>add payload_hash<br/>(head)"]
+  r2 -. "downgrade -1" .-> r1
+  db[("alembic_version<br/>= e30053ee8741")] --- r2
+</pre>
+<ul>
+  <li><strong>models.py is the target state</strong>: how the schema should look now.</li>
+  <li><strong>Each migration is one step</strong> from the previous version, with <code>upgrade()</code> and <code>downgrade()</code>. Steps are chained by revision ids: each file's <code>down_revision</code> names its parent.</li>
+  <li><strong>The <code>alembic_version</code> table</strong> in the database records the step it is at.</li>
+  <li><strong><code>alembic upgrade head</code></strong> applies every missing step in order, and does nothing if the database is already at head. That is why it is safe to run on every container start.</li>
+  <li>PostgreSQL has transactional DDL: each migration runs in a transaction, so a failure halfway leaves the schema as it was.</li>
+</ul>
+
+<h2>Everyday workflow: adding a column</h2>
+<ol>
+  <li><strong>Write the failing test</strong> that needs the column, if behaviour changes (see <a href="tdd.html">TDD</a>).</li>
+  <li>Add the attribute to the model, e.g. <code>maturity: Mapped[date | None] = mapped_column(Date)</code>.</li>
+  <li>Draft the migration. Mount the repo so the new file lands in <code>alembic/versions/</code>:
+    <pre><code>docker compose run --rm -v "$PWD:/code" api alembic revision --autogenerate -m "add maturity"</code></pre></li>
+  <li><strong>Read the generated file</strong> and fix it (see below).</li>
+  <li>Apply it, check it reverses, and confirm models and database agree:
+    <pre><code>docker compose run --rm -v "$PWD:/code" api alembic upgrade head
+docker compose run --rm -v "$PWD:/code" api alembic downgrade -1
+docker compose run --rm -v "$PWD:/code" api alembic upgrade head
+docker compose run --rm -v "$PWD:/code" api alembic check   # "No new upgrade operations detected."</code></pre></li>
+  <li>Regenerate the ER diagram: <code>make docs</code>.</li>
+  <li>Run the whole suite: <code>.venv/bin/pytest</code>. The integration tests build their database from the migrations, and <code>test_migrations.py</code> runs <code>downgrade base</code> then <code>upgrade head</code>.</li>
+</ol>
+<p>Other useful commands: <code>alembic current</code> (where is the database?), <code>alembic history</code> (the chain), <code>alembic upgrade head --sql</code> (print the SQL instead of running it). Without the <code>-v</code> mount, the container uses the migrations baked into the image, so rebuild after adding one.</p>
+
+<h2>Autogenerate drafts; a human reviews</h2>
+<p>Autogenerate compares the models with the <strong>live database</strong> and writes the difference as a script. It is a draft:</p>
+<ul>
+  <li>A <strong>renamed column</strong> appears as drop + add. Applied as-is, that deletes the data. Rewrite it as <code>op.alter_column(..., new_column_name=...)</code>.</li>
+  <li>It doesn't detect everything, e.g. primary-key renames and some server-default changes.</li>
+  <li>It knows nothing about data: a type or nullability change may need a data step in between.</li>
+  <li>Check the <code>downgrade()</code> too: does it destroy data, and is that acceptable? (Dropping <code>payload_hash</code> is fine: a hash can be recalculated.)</li>
+</ul>
+
+<h2>NOT NULL on a table that already has rows</h2>
+<p><code>ADD COLUMN x text NOT NULL</code> fails with <code>column "x" ... contains null values</code>: the existing rows would break the constraint immediately. Two ways out:</p>
+<ol>
+  <li><strong>Add nullable, backfill, then tighten</strong> (usual): add the column as nullable, fill every row, then <code>op.alter_column("t", "x", nullable=False)</code>. One migration, or several if the backfill is large and must run in batches. For <code>payload_hash</code>, backfill in Python with the app's own hash function: Postgres's <code>jsonb::text</code> isn't byte-identical to <code>json.dumps(sort_keys=True)</code>, so SQL-computed hashes wouldn't match.</li>
+  <li><strong>Add with a server default</strong>: <code>sa.Column("x", sa.Text(), nullable=False, server_default="...")</code>. Every existing row gets the default. Right when the default is a real value (<code>status = 'active'</code>), wrong when it would be a fake placeholder.</li>
+</ol>
+<p>A nullable column without a default is a metadata-only change in PostgreSQL 11+: instant, even on a large table.</p>
+
+<h2>Adopting Alembic on an existing database</h2>
+<p>When the tables already exist (made by <code>create_all</code>, by hand, or by another tool): write a baseline migration that creates the current schema, then run <code>alembic stamp &lt;baseline_revision&gt;</code>. Stamp <strong>only writes the version</strong> into <code>alembic_version</code>; it runs no DDL, and later steps apply normally.</p>
+<div class="warn">Stamp is only safe if the database really matches the baseline. Example from this project: iteration 1's <code>create_all</code> named the primary key <code>instrument_source_pkey</code>, the baseline creates <code>pk_instrument_source</code>. After stamping, <code>alembic check</code> still reported a clean match (it doesn't compare primary-key names), but any later migration referring to <code>pk_instrument_source</code> would fail there. Compare <code>\d table</code> before stamping.</div>
+
+<h2>Migrations in production</h2>
+<p><code>scripts/entrypoint.sh</code> runs <code>alembic upgrade head</code> before uvicorn. That is fine for one container. With several replicas, each would try to migrate at the same moment; instead, run the migration <strong>once, as a separate job</strong> (a CI/CD step or one-off task) before rolling out the new app version.</p>
+
+      <footer class="pager">
+        <a href="data-model.html">← Data model</a>
+        <a href="testing.html">Testing →</a>
+      </footer>
+    </main>
+  </div>
+</body>
+</html>

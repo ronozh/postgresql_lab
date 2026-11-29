@@ -1,0 +1,183 @@
+/* postgresql_lab docs: one small stylesheet, light and dark, no external fonts. */
+
+:root {
+  --bg: #fbfbfa;
+  --surface: #ffffff;
+  --text: #1f2328;
+  --muted: #5b636e;
+  --border: #e3e5e8;
+  --accent: #2f5fd0;
+  --accent-soft: #eaf0fd;
+  --code-bg: #f3f4f6;
+  --ok: #1d7a46;
+  --bad: #b42318;
+  --mono: ui-monospace, SFMono-Regular, Menlo, Consolas, monospace;
+  --sans: system-ui, -apple-system, "Segoe UI", Roboto, Helvetica, Arial, sans-serif;
+}
+
+@media (prefers-color-scheme: dark) {
+  :root {
+    --bg: #15171a;
+    --surface: #1c1f23;
+    --text: #e6e8eb;
+    --muted: #9aa3ad;
+    --border: #2d3238;
+    --accent: #7aa2ff;
+    --accent-soft: #1f2a44;
+    --code-bg: #23272d;
+    --ok: #4cc38a;
+    --bad: #ff7a6e;
+  }
+}
+
+* { box-sizing: border-box; }
+
+html { font-size: 16px; }
+
+body {
+  margin: 0;
+  background: var(--bg);
+  color: var(--text);
+  font: 1rem/1.6 var(--sans);
+}
+
+a { color: var(--accent); text-decoration: none; }
+a:hover { text-decoration: underline; }
+
+/* Top bar */
+.top {
+  display: flex;
+  align-items: baseline;
+  gap: 0.75rem;
+  padding: 0.9rem 1.5rem;
+  border-bottom: 1px solid var(--border);
+  background: var(--surface);
+}
+.top .brand { font-weight: 650; font-family: var(--mono); color: var(--text); }
+.top .tag { color: var(--muted); font-size: 0.9rem; }
+
+/* Sidebar + content */
+.layout {
+  display: grid;
+  grid-template-columns: 15rem minmax(0, 1fr);
+  max-width: 72rem;
+  margin: 0 auto;
+}
+
+.side {
+  position: sticky;
+  top: 0;
+  align-self: start;
+  padding: 1.5rem 1rem 1.5rem 1.5rem;
+}
+.side ol { list-style: none; margin: 0; padding: 0; counter-reset: page; }
+.side li { counter-increment: page; }
+.side a {
+  display: block;
+  padding: 0.3rem 0.6rem;
+  border-radius: 6px;
+  color: var(--muted);
+  font-size: 0.93rem;
+}
+.side a::before {
+  content: counter(page) ". ";
+  font-variant-numeric: tabular-nums;
+  opacity: 0.7;
+}
+.side a:hover { background: var(--code-bg); color: var(--text); text-decoration: none; }
+.side a.current { background: var(--accent-soft); color: var(--accent); font-weight: 600; }
+
+main {
+  padding: 1.5rem 2rem 3rem;
+  min-width: 0;
+  max-width: 50rem;
+}
+
+h1 { font-size: 1.9rem; line-height: 1.25; margin: 0.5rem 0 0.4rem; }
+h2 { font-size: 1.3rem; margin: 2.2rem 0 0.6rem; padding-top: 0.4rem; border-top: 1px solid var(--border); }
+h3 { font-size: 1.05rem; margin: 1.5rem 0 0.4rem; }
+.lead { font-size: 1.08rem; color: var(--muted); margin-top: 0; }
+
+p, ul, ol { margin: 0.6rem 0; }
+li { margin: 0.2rem 0; }
+
+code {
+  font-family: var(--mono);
+  font-size: 0.88em;
+  background: var(--code-bg);
+  padding: 0.1em 0.35em;
+  border-radius: 4px;
+}
+pre {
+  font-family: var(--mono);
+  font-size: 0.85rem;
+  line-height: 1.5;
+  background: var(--code-bg);
+  border: 1px solid var(--border);
+  border-radius: 8px;
+  padding: 0.8rem 1rem;
+  overflow-x: auto;
+}
+pre code { background: none; padding: 0; font-size: inherit; }
+
+table { border-collapse: collapse; width: 100%; margin: 0.8rem 0; font-size: 0.93rem; }
+th, td { text-align: left; vertical-align: top; padding: 0.45rem 0.6rem; border-bottom: 1px solid var(--border); }
+th { font-weight: 600; color: var(--muted); font-size: 0.85rem; }
+td code { white-space: nowrap; }
+
+/* Callouts */
+.note, .warn {
+  border-left: 3px solid var(--accent);
+  background: var(--accent-soft);
+  padding: 0.6rem 0.9rem;
+  border-radius: 0 6px 6px 0;
+  margin: 1rem 0;
+}
+.warn { border-left-color: var(--bad); background: var(--code-bg); }
+
+.red { color: var(--bad); font-weight: 600; }
+.green { color: var(--ok); font-weight: 600; }
+
+/* Mermaid diagrams: the source text stays visible if the script can't run. */
+pre.mermaid {
+  background: var(--surface);
+  text-align: center;
+  font-family: var(--sans);
+}
+pre.mermaid svg { height: auto; }
+
+/* Endpoint headers on the API page */
+.endpoint { font-family: var(--mono); font-size: 1rem; }
+.method {
+  display: inline-block;
+  min-width: 3.4rem;
+  padding: 0.05rem 0.4rem;
+  margin-right: 0.4rem;
+  border-radius: 4px;
+  text-align: center;
+  font-size: 0.8rem;
+  font-weight: 700;
+  color: #fff;
+  background: var(--accent);
+}
+.method.post { background: var(--ok); }
+
+/* Previous / next links at the bottom of each page */
+.pager {
+  display: flex;
+  justify-content: space-between;
+  gap: 1rem;
+  margin-top: 3rem;
+  padding-top: 1rem;
+  border-top: 1px solid var(--border);
+  font-size: 0.93rem;
+}
+
+dl.glossary dt { font-weight: 650; margin-top: 1rem; }
+dl.glossary dd { margin: 0.2rem 0 0 0; color: var(--text); }
+
+@media (max-width: 52rem) {
+  .layout { grid-template-columns: 1fr; }
+  .side { position: static; padding: 1rem 1.5rem 0; }
+  main { padding: 1rem 1.5rem 3rem; }
+}

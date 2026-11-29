@@ -1,0 +1,116 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>Code structure · postgresql_lab</title>
+  <link rel="stylesheet" href="assets/style.css">
+  <script src="assets/mermaid.min.js" defer></script>
+  <script src="assets/docs.js" defer></script>
+</head>
+<body>
+  <header class="top">
+    <a class="brand" href="index.html">postgresql_lab</a>
+    <span class="tag">project documentation · opens offline</span>
+  </header>
+  <div class="layout">
+    <nav class="side" aria-label="Pages">
+      <ol>
+      <li><a href="index.html">Overview</a></li>
+      <li><a href="structure.html" class="current" aria-current="page">Code structure</a></li>
+      <li><a href="bootstrap.html">Bootstrap and entry point</a></li>
+      <li><a href="request-lifecycle.html">Request lifecycle</a></li>
+      <li><a href="api.html">API reference</a></li>
+      <li><a href="data-model.html">Data model</a></li>
+      <li><a href="migrations.html">Migrations</a></li>
+      <li><a href="testing.html">Testing</a></li>
+      <li><a href="tdd.html">TDD workflow</a></li>
+      <li><a href="glossary.html">Glossary</a></li>
+      </ol>
+    </nav>
+    <main>
+<h1>Code structure</h1>
+<p class="lead">Folders by feature, layers inside each feature, and dependencies that point one way.</p>
+
+<h2>The folder tree</h2>
+<table>
+  <tr><th>Path</th><th>Role</th></tr>
+  <tr><td><code>app/main.py</code></td><td>Entry point: <code>setup_logging()</code>, create the FastAPI app, include feature routers, <code>/health</code>. No database work.</td></tr>
+  <tr><td colspan="2"><strong>app/core/</strong>: infrastructure shared by all features; imports nothing from features</td></tr>
+  <tr><td><code>core/config.py</code></td><td><code>Settings</code> (database_url, log_level, sql_echo) from environment variables, cached by <code>get_settings()</code>.</td></tr>
+  <tr><td><code>core/logging.py</code></td><td><code>setup_logging()</code>: root logger to stdout; <code>SQL_ECHO=true</code> raises the <code>sqlalchemy.engine</code> logger to INFO.</td></tr>
+  <tr><td><code>core/db.py</code></td><td><code>Base</code> (DeclarativeBase) whose MetaData has the naming convention; <code>get_engine()</code>, created lazily and cached.</td></tr>
+  <tr><td colspan="2"><strong>app/instrument/</strong>: one feature, one folder</td></tr>
+  <tr><td><code>models.py</code></td><td><code>InstrumentSource(Base)</code>: the table definition. The target state for Alembic.</td></tr>
+  <tr><td><code>schemas.py</code></td><td>Pydantic models crossing the API boundary: <code>IngestRequest</code>, <code>IngestResult</code>, <code>StoredInstrument</code>.</td></tr>
+  <tr><td><code>router.py</code></td><td>HTTP only: parse the request, call the service, map domain errors to status codes. <code>get_instrument_service()</code> is the dependency.</td></tr>
+  <tr><td><code>service.py</code></td><td><code>InstrumentService</code>: the business flow, and the transaction boundary (<code>engine.begin()</code> / <code>connect()</code>). Raises domain errors.</td></tr>
+  <tr><td><code>repository.py</code></td><td>SQL only: functions that take a <code>Connection</code> and run statements. Never commit.</td></tr>
+  <tr><td><code>reader.py</code></td><td><code>read_jsonl()</code>: pure file parsing, no DB, no HTTP.</td></tr>
+  <tr><td><code>errors.py</code></td><td>Domain exceptions: <code>InputFileNotFound</code>, <code>DuplicateInstrument</code>, <code>InstrumentNotFound</code>.</td></tr>
+  <tr><td colspan="2"><strong>Around the app</strong></td></tr>
+  <tr><td><code>alembic/env.py</code>, <code>alembic.ini</code></td><td>Alembic runtime: URL from Settings, <code>target_metadata = Base.metadata</code>, imports every feature's models.</td></tr>
+  <tr><td><code>alembic/versions/</code></td><td>One file per schema change (baseline, then <code>add payload_hash</code>).</td></tr>
+  <tr><td><code>scripts/entrypoint.sh</code></td><td>Container start: <code>alembic upgrade head</code>, then <code>exec uvicorn</code>.</td></tr>
+  <tr><td><code>scripts/gen_erd.py</code></td><td>Writes <code>docs/erd.mmd</code> and <code>docs/assets/erd.js</code> from the models (<code>make docs</code>).</td></tr>
+  <tr><td><code>tests/</code></td><td><code>unit/</code>, <code>api/</code>, <code>integration/</code>, each split by feature; <code>fixtures/&lt;feature&gt;/</code> holds data files. See <a href="testing.html">Testing</a>.</td></tr>
+  <tr><td><code>data/</code></td><td>Sample input, mounted read-only into the container at <code>/data</code>.</td></tr>
+  <tr><td><code>docs/</code></td><td>This site, the generated ER diagram, and vendored Mermaid.</td></tr>
+  <tr><td><code>Dockerfile</code>, <code>docker-compose.yml</code></td><td>Image build; the <code>db</code> and <code>api</code> services with healthcheck and environment.</td></tr>
+  <tr><td><code>requirements*.txt</code>, <code>pytest.ini</code>, <code>Makefile</code></td><td>Runtime and test dependencies, test markers and options, the <code>docs</code> target.</td></tr>
+  <tr><td><code>CLAUDE.md</code></td><td>The rules an AI assistant (and a human) should follow in this repo.</td></tr>
+</table>
+
+<h2>Dependency direction</h2>
+<pre class="mermaid">
+flowchart LR
+  main["app/main.py"] --> router
+  subgraph instrument["app/instrument/"]
+    router["router.py<br/>HTTP"] --> service["service.py<br/>flow + transaction"]
+    service --> repository["repository.py<br/>SQL"]
+    service --> reader["reader.py<br/>parsing"]
+    repository --> models["models.py<br/>tables"]
+  end
+  subgraph core["app/core/"]
+    db["db.py"]
+    config["config.py"]
+    logging["logging.py"]
+  end
+  router --> db
+  models --> db
+  db --> config
+  main --> logging
+</pre>
+<p>Arrows mean "imports". Each layer knows only the layer below it:</p>
+<ul>
+  <li><strong>Router</strong> knows status codes and schemas, nothing about SQL. It catches domain errors and maps them: <code>InputFileNotFound</code> → 404, <code>DuplicateInstrument</code> → 409, <code>InstrumentNotFound</code> → 404.</li>
+  <li><strong>Service</strong> decides what happens and owns the transaction. It never raises <code>HTTPException</code>, so a CLI or batch job could reuse it unchanged.</li>
+  <li><strong>Repository</strong> runs statements on the Connection it is given and never commits. It is the only place to change when comparing insert strategies (bulk insert vs <code>ON CONFLICT</code> vs <code>COPY</code>).</li>
+  <li><strong>core</strong> imports nothing from features, so it can never become tangled with business code.</li>
+</ul>
+
+<h2>The cross-feature rule</h2>
+<div class="note">A feature may call another feature <strong>only through its service or repository functions</strong>. Never import another feature's internals (reader, router, schemas, errors). No import cycles. <code>core</code> imports nothing from features.</div>
+<p>Why: a feature's internals can change freely as long as its service and repository functions keep their contract. If <code>price</code> imported <code>instrument.reader</code> directly, a harmless refactor in one feature would break the other.</p>
+
+<h2>Adding a new feature (e.g. price), step by step</h2>
+<ol>
+  <li><strong>Start with a failing test</strong> for the first behaviour (see <a href="tdd.html">TDD workflow</a>).</li>
+  <li>Create <code>app/price/</code> with the same files as <code>app/instrument/</code>: <code>models.py</code>, <code>schemas.py</code>, <code>router.py</code>, <code>service.py</code>, <code>repository.py</code>, <code>errors.py</code> (and <code>reader.py</code> if it parses files), plus an empty <code>__init__.py</code>.</li>
+  <li>Define the table in <code>models.py</code> as a class on <code>Base</code>. Don't name constraints by hand; the naming convention does it.</li>
+  <li>Add <code>import app.price.models</code> to <code>alembic/env.py</code>. Without it, autogenerate can't see the new table.</li>
+  <li>Generate the migration, <strong>review it</strong>, apply it, and confirm <code>alembic check</code> is clean (see <a href="migrations.html">Migrations</a>).</li>
+  <li>Run <code>make docs</code> to regenerate the ER diagram (the script discovers <code>app/*/models.py</code> by itself).</li>
+  <li>Include the router in <code>app/main.py</code>: <code>app.include_router(price_router)</code>.</li>
+  <li>Put tests in <code>tests/unit/price/</code>, <code>tests/api/price/</code>, <code>tests/integration/price/</code>, and data files in <code>tests/fixtures/price/</code>. File names may repeat across features.</li>
+  <li>Update this site where structure, endpoints or workflow changed. Done when <code>.venv/bin/pytest</code> passes.</li>
+</ol>
+
+      <footer class="pager">
+        <a href="index.html">← Overview</a>
+        <a href="bootstrap.html">Bootstrap and entry point →</a>
+      </footer>
+    </main>
+  </div>
+</body>
+</html>

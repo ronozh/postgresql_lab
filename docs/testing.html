@@ -1,0 +1,84 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>Testing · postgresql_lab</title>
+  <link rel="stylesheet" href="assets/style.css">
+</head>
+<body>
+  <header class="top">
+    <a class="brand" href="index.html">postgresql_lab</a>
+    <span class="tag">project documentation · opens offline</span>
+  </header>
+  <div class="layout">
+    <nav class="side" aria-label="Pages">
+      <ol>
+      <li><a href="index.html">Overview</a></li>
+      <li><a href="structure.html">Code structure</a></li>
+      <li><a href="bootstrap.html">Bootstrap and entry point</a></li>
+      <li><a href="request-lifecycle.html">Request lifecycle</a></li>
+      <li><a href="api.html">API reference</a></li>
+      <li><a href="data-model.html">Data model</a></li>
+      <li><a href="migrations.html">Migrations</a></li>
+      <li><a href="testing.html" class="current" aria-current="page">Testing</a></li>
+      <li><a href="tdd.html">TDD workflow</a></li>
+      <li><a href="glossary.html">Glossary</a></li>
+      </ol>
+    </nav>
+    <main>
+<h1>Testing</h1>
+<p class="lead">Three levels, from fast and narrow to slower and real. 24 tests in total, about 3 seconds including a PostgreSQL container.</p>
+
+<h2>The three levels</h2>
+<table>
+  <tr><th>Level</th><th>What it uses</th><th>What belongs here</th><th>Today</th></tr>
+  <tr><td><code>tests/unit/</code><br/>marker <code>unit</code></td><td>Plain Python. No DB, no HTTP, no app.</td><td>Pure logic: parsing, calculations, generators. <code>read_jsonl()</code> on fixture files; the ER diagram sync and rendering.</td><td>8</td></tr>
+  <tr><td><code>tests/api/</code><br/>marker <code>api</code></td><td>FastAPI <code>TestClient</code> with the service replaced by a fake. No DB.</td><td>The HTTP contract: routes, validation (422), status codes, response bodies, which arguments reach the service.</td><td>7</td></tr>
+  <tr><td><code>tests/integration/</code><br/>marker <code>integration</code></td><td>Real PostgreSQL 16 in a container, schema built by the migrations, real service and repository.</td><td>Anything the database decides: inserts, unique keys, rollbacks, JSONB round trips, queries, migrations up and down.</td><td>9</td></tr>
+</table>
+<p>Rule of thumb: test each behaviour at the <strong>lowest level that can express it</strong>. A parsing rule is a unit test; a status code is an API test; "the second ingest rolls back" needs the real database.</p>
+<p>Each level is split by feature (<code>tests/unit/instrument/</code> …), with data files in <code>tests/fixtures/instrument/</code>. Cross-cutting tests (<code>unit/test_erd.py</code>, <code>integration/test_migrations.py</code>) sit directly in the level folder.</p>
+
+<h2>Fixtures</h2>
+<table>
+  <tr><th>Where</th><th>Fixture</th><th>Why</th></tr>
+  <tr><td><code>tests/conftest.py</code></td><td>dummy <code>DATABASE_URL</code>; <code>fixture_file("instrument/valid.jsonl")</code></td><td>Importing the app loads Settings, which require a URL; unit and API tests never connect, so a dummy is enough. The helper turns a data-file name into a path.</td></tr>
+  <tr><td><code>tests/api/instrument/conftest.py</code></td><td><code>FakeService</code>, <code>fake_service</code>, <code>client</code></td><td><code>client</code> sets <code>app.dependency_overrides[get_instrument_service]</code> to return the fake, and clears it afterwards. The test sets <code>fake_service.result</code> or <code>.error</code> and checks <code>.calls</code>.</td></tr>
+  <tr><td rowspan="3"><code>tests/integration/conftest.py</code></td><td><code>postgres_url</code> (session)</td><td>testcontainers starts one <code>postgres:16</code> per test session (seconds) and removes it at the end. One container for all tests, because a test takes milliseconds.</td></tr>
+  <tr><td><code>alembic_config</code>, <code>engine</code> (session)</td><td>Points <code>DATABASE_URL</code> at the container, clears the Settings cache, and runs <code>alembic upgrade head</code> programmatically: the same migrations as production.</td></tr>
+  <tr><td><code>clean_engine</code></td><td>Truncates every table in <code>Base.metadata</code> (with <code>RESTART IDENTITY</code>) <em>before</em> each test, so a crashed test can't leave rows behind for the next.</td></tr>
+  <tr><td><code>tests/integration/instrument/conftest.py</code></td><td><code>service</code></td><td>The real <code>InstrumentService</code>, wired to the test engine.</td></tr>
+</table>
+
+<h2>Commands</h2>
+<pre><code># once: a Python 3.12 virtualenv (the host python3 may be newer)
+uv venv --python 3.12 .venv && uv pip install -r requirements-dev.txt
+
+.venv/bin/pytest                          # everything, before every commit
+.venv/bin/pytest tests/unit tests/api     # fast, no Docker
+.venv/bin/pytest tests/integration        # needs Docker running
+.venv/bin/pytest -m "not integration"     # same as the fast run, by marker</code></pre>
+
+<h2>Running a single test</h2>
+<pre><code>.venv/bin/pytest tests/unit/instrument/test_reader.py                    # one file
+.venv/bin/pytest tests/unit/instrument/test_reader.py::test_empty_file   # one test
+.venv/bin/pytest -k duplicate                 # tests whose name contains "duplicate"
+.venv/bin/pytest --lf                         # only the tests that failed last time
+.venv/bin/pytest -x -vv                       # stop at the first failure, full diffs</code></pre>
+
+<h2>Configuration notes</h2>
+<ul>
+  <li><code>pytest.ini</code> registers the three markers and uses <code>--strict-markers</code>, so a misspelled marker is an error.</li>
+  <li><code>--import-mode=importlib</code> lets feature folders reuse file names (<code>unit/instrument/test_reader.py</code>, later <code>unit/price/test_reader.py</code>) without <code>__init__.py</code> files.</li>
+  <li>Integration tests need Docker. testcontainers finds it through <code>/var/run/docker.sock</code>; if yours lives elsewhere, set <code>DOCKER_HOST</code>.</li>
+</ul>
+
+      <footer class="pager">
+        <a href="migrations.html">← Migrations</a>
+        <a href="tdd.html">TDD workflow →</a>
+      </footer>
+    </main>
+  </div>
+</body>
+</html>

@@ -1,0 +1,9 @@
+Third-party files vendored here so the docs work offline (no CDN).
+
+mermaid.min.js
+  Mermaid 11.17.2, from the npm package "mermaid" (dist/mermaid.min.js).
+  https://github.com/mermaid-js/mermaid
+  Licence: MIT, see mermaid.LICENSE.txt.
+
+To upgrade: npm pack mermaid@<version>, then copy package/dist/mermaid.min.js
+and package/LICENSE over these files and update the version above.

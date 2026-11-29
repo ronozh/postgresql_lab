@@ -7,20 +7,30 @@ not in a feature folder.
 import pytest
 from sqlalchemy import BigInteger, Column, ForeignKey, MetaData, Numeric, Table, Text
 
-from scripts.gen_erd import ERD_PATH, load_metadata, render_erd
+from scripts.gen_erd import ERD_JS_PATH, ERD_PATH, load_metadata, render_erd, render_erd_js
 
 pytestmark = pytest.mark.unit
+
+
+REGENERATE = (
+    "is out of date with the models. Regenerate it with `make docs` "
+    "(or `.venv/bin/python -m scripts.gen_erd`) and commit the result."
+)
 
 
 def test_committed_erd_matches_models():
     expected = render_erd(load_metadata())
     committed = ERD_PATH.read_text() if ERD_PATH.exists() else ""
 
-    assert committed == expected, (
-        "docs/erd.mmd is out of date with the models. "
-        "Regenerate it with `make docs` (or `.venv/bin/python -m scripts.gen_erd`) "
-        "and commit the result."
-    )
+    assert committed == expected, f"docs/erd.mmd {REGENERATE}"
+
+
+def test_committed_erd_js_matches_models():
+    # The copy the HTML docs load (docs/assets/erd.js) must match too.
+    expected = render_erd_js(render_erd(load_metadata()))
+    committed = ERD_JS_PATH.read_text() if ERD_JS_PATH.exists() else ""
+
+    assert committed == expected, f"docs/assets/erd.js {REGENERATE}"
 
 
 def test_foreign_keys_and_type_names_render():

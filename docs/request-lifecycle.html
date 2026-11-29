@@ -1,0 +1,92 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>Request lifecycle · postgresql_lab</title>
+  <link rel="stylesheet" href="assets/style.css">
+  <script src="assets/mermaid.min.js" defer></script>
+  <script src="assets/docs.js" defer></script>
+</head>
+<body>
+  <header class="top">
+    <a class="brand" href="index.html">postgresql_lab</a>
+    <span class="tag">project documentation · opens offline</span>
+  </header>
+  <div class="layout">
+    <nav class="side" aria-label="Pages">
+      <ol>
+      <li><a href="index.html">Overview</a></li>
+      <li><a href="structure.html">Code structure</a></li>
+      <li><a href="bootstrap.html">Bootstrap and entry point</a></li>
+      <li><a href="request-lifecycle.html" class="current" aria-current="page">Request lifecycle</a></li>
+      <li><a href="api.html">API reference</a></li>
+      <li><a href="data-model.html">Data model</a></li>
+      <li><a href="migrations.html">Migrations</a></li>
+      <li><a href="testing.html">Testing</a></li>
+      <li><a href="tdd.html">TDD workflow</a></li>
+      <li><a href="glossary.html">Glossary</a></li>
+      </ol>
+    </nav>
+    <main>
+<h1>Request lifecycle</h1>
+<p class="lead">One <code>POST /ingest</code>, traced from the socket to the response.</p>
+
+<pre class="mermaid">
+sequenceDiagram
+  participant C as Client
+  participant F as FastAPI
+  participant R as router
+  participant S as service
+  participant RP as repository
+  participant DB as Postgres
+  C->>F: POST /ingest {file_path, source}
+  F->>F: validate IngestRequest (422 if invalid)
+  F->>F: Depends(get_instrument_service)
+  F->>R: ingest() in the thread pool
+  R->>S: ingest_file(file_path, source)
+  S->>S: read_jsonl(file_path)
+  S->>DB: BEGIN
+  S->>RP: insert_instruments(conn, rows, source)
+  RP->>DB: INSERT (executemany)
+  S->>DB: COMMIT, or ROLLBACK on error
+  S-->>R: IngestResult, or a domain error
+  R-->>F: result, or HTTPException 404 / 409
+  F-->>C: JSON response
+</pre>
+
+<h2>Step by step</h2>
+<ol>
+  <li><strong>Routing.</strong> uvicorn hands the request to FastAPI, which matches <code>POST /ingest</code> to <code>router.ingest</code>.</li>
+  <li><strong>Validation.</strong> The JSON body is parsed into <code>IngestRequest</code> (<code>file_path: str</code>, <code>source: str</code>). A missing or wrong-typed field returns <strong>422</strong> with details, before any of our code runs.</li>
+  <li><strong>Dependency injection.</strong> FastAPI calls <code>get_instrument_service()</code>, which returns <code>InstrumentService(get_engine())</code>. Tests replace exactly this function with <code>app.dependency_overrides</code>.</li>
+  <li><strong>Thread pool.</strong> <code>ingest</code> is a plain <code>def</code>, so FastAPI runs it in a worker thread; the blocking file read and database calls don't stall other requests.</li>
+  <li><strong>Read the file.</strong> The service logs the start and calls <code>read_jsonl()</code>. Blank lines are ignored; invalid JSON and objects without an <code>isin</code> are logged with their line number and skipped. A missing file raises <code>FileNotFoundError</code>, which the service turns into <code>InputFileNotFound</code>.</li>
+  <li><strong>Transaction.</strong> <code>with engine.begin() as conn:</code> takes a pooled connection and starts a transaction. The service passes <code>conn</code> to the repository: one business action, one transaction.</li>
+  <li><strong>Repository.</strong> <code>insert_instruments()</code> builds one dict per row (<code>isin</code>, <code>source</code>, <code>payload</code>) and runs <code>conn.execute(insert(InstrumentSource), values)</code>: one INSERT with many parameter sets. It doesn't commit.</li>
+  <li><strong>Commit or roll back.</strong> Leaving the <code>with</code> block commits. If any row violates the unique key, Postgres raises, the block exits with an exception, and SQLAlchemy rolls back: no row of the batch is kept. The service checks the SQLSTATE: <code>23505</code> (unique violation) becomes <code>DuplicateInstrument</code>; anything else is re-raised as a bug.</li>
+  <li><strong>Result.</strong> The service logs and returns <code>IngestResult(lines_read, rows_inserted, lines_failed)</code>.</li>
+  <li><strong>Error mapping and response.</strong> The router returns the result, which FastAPI serialises through <code>response_model</code>, or maps the domain error to an HTTP status (table below).</li>
+</ol>
+
+<h2>Where each outcome comes from</h2>
+<table>
+  <tr><th>Status</th><th>Raised by</th><th>Meaning</th></tr>
+  <tr><td><span class="green">200</span></td><td>router returns <code>IngestResult</code></td><td>All valid rows committed.</td></tr>
+  <tr><td>404</td><td><code>InputFileNotFound</code> (service) → router</td><td>No file at <code>file_path</code> inside the container.</td></tr>
+  <tr><td>409</td><td><code>DuplicateInstrument</code> (service) → router</td><td>An <code>(isin, source)</code> already exists, or repeats within the file. Nothing inserted.</td></tr>
+  <tr><td>422</td><td>FastAPI validation</td><td>Body missing a field or of the wrong type. Service not called.</td></tr>
+  <tr><td><span class="red">500</span></td><td>anything unexpected</td><td>A bug, e.g. a non-unique constraint violation. Logged with a traceback.</td></tr>
+</table>
+
+<h2>Reads follow the same path</h2>
+<p><code>GET /instruments/{source}/{isin}</code> goes router → <code>service.get_instrument()</code> → <code>repository.get_instrument(conn, source, isin)</code>. The service uses <code>engine.connect()</code> instead of <code>begin()</code>, because a single read has nothing to commit; no row means <code>InstrumentNotFound</code>, which the router maps to 404.</p>
+
+      <footer class="pager">
+        <a href="bootstrap.html">← Bootstrap and entry point</a>
+        <a href="api.html">API reference →</a>
+      </footer>
+    </main>
+  </div>
+</body>
+</html>
