@@ -48,4 +48,5 @@ Python 3.12, FastAPI (sync `def` endpoints), SQLAlchemy 2.0 (declarative models,
 
 ## Docs
 - Keep docs/ (hand-written HTML, opens offline) and this file in sync when structure, endpoints or workflow change.
+- docs/ is a course: Foundations pages are generic; project pages describe this code. walkthrough.html quotes app files with line numbers: update it when a quoted file changes. Tutorial and recipe code is example code, not in the repo.
 - Diagrams: hand-drawn inline SVG styled by docs/assets/style.css (`d-*` classes, no colours in the SVG), except the ER diagram, which is generated Mermaid. Update a diagram when what it shows changes.

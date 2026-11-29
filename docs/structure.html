@@ -47,6 +47,7 @@
     <main>
 <h1>Code structure</h1>
 <p class="lead">Business code in feature folders, every table in one place, and dependencies that point one way.</p>
+<p class="background"><strong>Background:</strong> <a href="big-picture.html">The big picture</a> shows these layers at run time; <a href="layers.html">Writing each layer</a> gives the rules for each file.</p>
 
 <h2>The folder tree</h2>
 <table>
@@ -214,6 +215,7 @@
   <li>Put tests in <code>tests/unit/price/</code>, <code>tests/api/price/</code>, <code>tests/integration/price/</code>, and data files in <code>tests/fixtures/price/</code>. File names may repeat across features.</li>
   <li>Update this site where structure, endpoints or workflow changed. Done when <code>.venv/bin/pytest</code> passes.</li>
 </ol>
+<p>A complete worked example of exactly these steps, with every file and test shown: <a href="tutorial.html">Tutorial: a new feature</a>. Smaller changes (an endpoint, a column, a setting): <a href="recipes.html">Recipes</a>.</p>
 
 <h2>How the project will grow</h2>
 <p>Rules for later, recorded so future changes (by people or AI) keep the shape. None of these exist yet; they are built only when needed.</p>

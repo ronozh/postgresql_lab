@@ -250,6 +250,9 @@ pre.mermaid svg { height: auto; }
 .learn strong:first-child { display: block; font-size: 0.85rem; color: var(--muted); }
 .learn ul { margin: 0.3rem 0 0; }
 
+/* "Background:" line under a project page's lead: links into the course. */
+.background { font-size: 0.93rem; color: var(--muted); }
+
 /* Code walkthrough: numbered listings copied from the code, and line
    references (L12) in the explanations. Line numbers aren't selectable, so
    copied code pastes cleanly. */

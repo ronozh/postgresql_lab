@@ -50,6 +50,7 @@
     <main>
 <h1>Data model</h1>
 <p class="lead">One table today. The diagram below is generated from the models, so it always matches the code.</p>
+<p class="background"><strong>Background:</strong> <a href="sqlalchemy.html#models">SQLAlchemy and models</a> explains how to write model files and choose column types.</p>
 
 <pre class="mermaid" id="erd">Loading the ER diagram from assets/erd.js…</pre>
 <p>Source: <code>docs/erd.mmd</code> and <code>docs/assets/erd.js</code>, both written by <code>make docs</code> (<code>scripts/gen_erd.py</code>). <code>tests/unit/test_erd.py</code> fails if either is out of date. PK = primary key, UK = part of a unique key (the comment names the constraint, so two columns with the same name form one composite key), FK = foreign key.</p>

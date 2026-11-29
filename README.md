@@ -6,9 +6,16 @@ It runs on FastAPI (sync), SQLAlchemy 2.0 (declarative models, Core-style
 statements), psycopg 3, Alembic and Docker Compose.
 
 **Full documentation:** open [`docs/index.html`](docs/index.html) in a
-browser. It works offline and covers the structure, bootstrap, request
-lifecycle, API, data model, migrations, testing and the TDD workflow. This
-README is the short practical version.
+browser. It works offline and is written as a course:
+
+- **Foundations**: how uvicorn, FastAPI, Pydantic, dependency injection,
+  middleware, logging and SQLAlchemy work, with this repo as the example.
+- **This codebase**: structure, start-up, a line-by-line code walkthrough,
+  the request lifecycle, data model and API.
+- **Building**: rules for each layer, recipes for common changes, an
+  end-to-end tutorial that adds a new feature, migrations, testing and TDD.
+
+This README is the short practical version.
 
 ## Quick start
 

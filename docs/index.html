@@ -56,6 +56,25 @@
 </ul>
 <p>Everything runs with <code>docker compose up --build</code>: PostgreSQL 16, then the schema migrations, then the API on <a href="http://localhost:8000/docs">localhost:8000</a>.</p>
 
+<h2 id="course">How to use these docs: a course in four parts</h2>
+<p>These pages are written as a course. The first two parts teach the tools in general, using this repository as the running example; the last two apply them to this codebase and show how to extend it. By the end you should be able to add a new endpoint, a new table or a whole new feature on your own, and know why each piece goes where it does.</p>
+<table>
+  <tr><th>Part</th><th>Pages</th><th>You come away with</th></tr>
+  <tr><td><strong>Start here</strong></td><td><a href="big-picture.html">The big picture</a></td><td>A map of one request through every layer, and the vocabulary for the rest of the course.</td></tr>
+  <tr><td><strong>Foundations</strong></td><td><a href="python.html">Python you will meet</a> · <a href="uvicorn.html">uvicorn and ASGI</a> · <a href="fastapi.html">FastAPI</a> · <a href="pydantic.html">Pydantic</a> · <a href="dependency-injection.html">Dependency injection</a> · <a href="middleware.html">Middleware</a> · <a href="logging.html">Logging</a> · <a href="sqlalchemy.html">SQLAlchemy and models</a></td><td>How each tool works inside, its most used features, its best practices, and the mistakes to avoid. Each page is generic, with this repository as the example.</td></tr>
+  <tr><td><strong>This codebase</strong></td><td><a href="structure.html">Code structure</a> · <a href="bootstrap.html">Bootstrap</a> · <a href="walkthrough.html">Code walkthrough</a> · <a href="request-lifecycle.html">Request lifecycle</a> · <a href="data-model.html">Data model</a> · <a href="api.html">API reference</a></td><td>Every file and function explained, why the code is shaped this way, and what it does at start-up and per request.</td></tr>
+  <tr><td><strong>Building</strong></td><td><a href="layers.html">Writing each layer</a> · <a href="recipes.html">Recipes</a> · <a href="tutorial.html">Tutorial: a new feature</a> · <a href="migrations.html">Migrations</a> · <a href="testing.html">Testing</a> · <a href="tdd.html">TDD workflow</a></td><td>The rules for each layer, ready-made patterns for common changes, and a complete new feature built test-first.</td></tr>
+  <tr><td><strong>Reference</strong></td><td><a href="glossary.html">Glossary</a></td><td>Every term, in one place.</td></tr>
+</table>
+
+<h3>Suggested paths</h3>
+<ul>
+  <li><strong>New to the stack</strong> (a day): read everything in order. Run the commands as you go; the stack starts with <code>docker compose up --build</code>.</li>
+  <li><strong>Know FastAPI, new to this repo</strong> (an hour): <a href="big-picture.html">The big picture</a>, <a href="structure.html">Code structure</a>, <a href="walkthrough.html">Code walkthrough</a>, <a href="layers.html">Writing each layer</a>.</li>
+  <li><strong>About to add something</strong>: <a href="recipes.html">Recipes</a> for a small change, <a href="tutorial.html">the tutorial</a> for a new feature, and the <a href="tdd.html">TDD checklist</a> either way.</li>
+</ul>
+<p>Pages use two kinds of callout: a blue note for the key idea of a section, and a grey-and-red warning for a mistake that is easy to make. Code shown as "not in this repo yet" is an example of how to add something, not a description of current code.</p>
+
 <h2>The stack, and why each piece</h2>
 <table>
   <tr><th>Piece</th><th>Why</th></tr>
@@ -86,26 +105,7 @@
 </ul>
 
 <h2>Where it is going</h2>
-<p>The structure is built to grow without reshaping: re-ingestion that inserts new rows, updates changed ones and leaves identical ones alone (using <code>payload_hash</code>), and a second feature module for prices that copies the instrument module's layout.</p>
-
-<h2 id="course">How to use these docs: a course in four parts</h2>
-<p>These pages are written as a course. The first two parts teach the tools in general, using this repository as the running example; the last two apply them to this codebase and show how to extend it. By the end you should be able to add a new endpoint, a new table or a whole new feature on your own, and know why each piece goes where it does.</p>
-<table>
-  <tr><th>Part</th><th>Pages</th><th>You come away with</th></tr>
-  <tr><td><strong>Start here</strong></td><td><a href="big-picture.html">The big picture</a></td><td>A map of one request through every layer, and the vocabulary for the rest of the course.</td></tr>
-  <tr><td><strong>Foundations</strong></td><td><a href="python.html">Python you will meet</a> · <a href="uvicorn.html">uvicorn and ASGI</a> · <a href="fastapi.html">FastAPI</a> · <a href="pydantic.html">Pydantic</a> · <a href="dependency-injection.html">Dependency injection</a> · <a href="middleware.html">Middleware</a> · <a href="logging.html">Logging</a> · <a href="sqlalchemy.html">SQLAlchemy and models</a></td><td>How each tool works inside, its most used features, its best practices, and the mistakes to avoid. Each page is generic, with this repository as the example.</td></tr>
-  <tr><td><strong>This codebase</strong></td><td><a href="structure.html">Code structure</a> · <a href="bootstrap.html">Bootstrap</a> · <a href="walkthrough.html">Code walkthrough</a> · <a href="request-lifecycle.html">Request lifecycle</a> · <a href="data-model.html">Data model</a> · <a href="api.html">API reference</a></td><td>Every file and function explained, why the code is shaped this way, and what it does at start-up and per request.</td></tr>
-  <tr><td><strong>Building</strong></td><td><a href="layers.html">Writing each layer</a> · <a href="recipes.html">Recipes</a> · <a href="tutorial.html">Tutorial: a new feature</a> · <a href="migrations.html">Migrations</a> · <a href="testing.html">Testing</a> · <a href="tdd.html">TDD workflow</a></td><td>The rules for each layer, ready-made patterns for common changes, and a complete new feature built test-first.</td></tr>
-  <tr><td><strong>Reference</strong></td><td><a href="glossary.html">Glossary</a></td><td>Every term, in one place.</td></tr>
-</table>
-
-<h3>Suggested paths</h3>
-<ul>
-  <li><strong>New to the stack</strong> (a day): read everything in order. Run the commands as you go; the stack starts with <code>docker compose up --build</code>.</li>
-  <li><strong>Know FastAPI, new to this repo</strong> (an hour): <a href="big-picture.html">The big picture</a>, <a href="structure.html">Code structure</a>, <a href="walkthrough.html">Code walkthrough</a>, <a href="layers.html">Writing each layer</a>.</li>
-  <li><strong>About to add something</strong>: <a href="recipes.html">Recipes</a> for a small change, <a href="tutorial.html">the tutorial</a> for a new feature, and the <a href="tdd.html">TDD checklist</a> either way.</li>
-</ul>
-<p>Pages use two kinds of callout: a blue note for the key idea of a section, and a grey-and-red warning for a mistake that is easy to make. Code shown as "not in this repo yet" is an example of how to add something, not a description of current code.</p>
+<p>The structure is built to grow without reshaping: re-ingestion that inserts new rows, updates changed ones and leaves identical ones alone (using <code>payload_hash</code>), and a second feature module for prices that copies the instrument module's layout (the <a href="tutorial.html">tutorial</a> builds exactly that, step by step).</p>
 
       <footer class="pager">
         <span></span>
