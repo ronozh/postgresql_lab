@@ -25,6 +25,10 @@ instrument_source = Table(
     # JSONB keeps the whole original object, so nothing the vendor sent is
     # lost, even fields we don't model yet. It can be indexed and queried.
     Column("payload", JSONB, nullable=False),
+    # SHA-256 of the payload, for detecting changed records on re-ingest
+    # (not used yet). Nullable because existing rows have no hash: adding a
+    # NOT NULL column to a populated table would fail (see README).
+    Column("payload_hash", Text, nullable=True),
     # server_default: the timestamp comes from the database clock, not from
     # whichever container ran the insert.
     Column(
