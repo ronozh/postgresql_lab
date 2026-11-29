@@ -35,15 +35,13 @@ TYPE_ALIASES = {
 
 
 def load_metadata() -> MetaData:
-    """Import every feature's models.py and return the shared MetaData.
+    """Import every table and return the shared MetaData.
 
-    Discovered by globbing app/*/models.py rather than listing features by
-    hand, so a new feature appears in the diagram without editing this file.
+    The same single import Alembic uses: app/db/models/__init__.py imports
+    every model module (guarded by tests/unit/test_db_models.py).
     """
-    for models_file in sorted((PROJECT_ROOT / "app").glob("*/models.py")):
-        importlib.import_module(f"app.{models_file.parent.name}.models")
-
-    from app.core.db import Base
+    importlib.import_module("app.db.models")
+    from app.db.base import Base
 
     return Base.metadata
 

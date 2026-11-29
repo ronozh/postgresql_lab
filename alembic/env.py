@@ -7,14 +7,15 @@ runs this file.
 from alembic import context
 from sqlalchemy import create_engine, pool
 
-# Import every feature's models.py so that its classes register their tables
-# on Base.metadata. Autogenerate only sees tables in target_metadata: if a feature's
-# models aren't imported here, autogenerate thinks the table should not exist
-# and drafts a DROP TABLE for it. Add one line per new feature (e.g. price).
-import app.instrument.models  # noqa: F401
+# One import puts every table on Base.metadata: app/db/models/__init__.py
+# imports each model module. Autogenerate only sees tables in target_metadata;
+# a table it can't see looks deleted, and it would draft a DROP TABLE.
+# tests/unit/test_db_models.py guards that package, so nothing to add here
+# when a table or domain is added.
+import app.db.models  # noqa: F401
 from app.core.config import get_settings
-from app.core.db import Base
 from app.core.logging import setup_logging
+from app.db.base import Base
 
 config = context.config
 
