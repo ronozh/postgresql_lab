@@ -1,0 +1,10 @@
+{"isin": "AU0000ACGB01", "name": "ACGB 4.25% 21-Apr-2026", "currency": "AUD", "coupon_rate": 4.25, "maturity_date": "2026-04-21", "issuer": "Commonwealth of Australia"}
+{"isin": "AU0000ACGB02", "name": "ACGB 0.50% 21-Sep-2026", "currency": "AUD", "coupon_rate": 0.5, "maturity_date": "2026-09-21", "issuer": "Commonwealth of Australia"}
+{"isin": "AU0000ACGB03", "name": "ACGB 2.75% 21-Nov-2028", "currency": "AUD", "coupon_rate": 2.75, "maturity_date": "2028-11-21", "issuer": "Commonwealth of Australia"}
+{"isin": "AU0000ACGB04", "name": "ACGB 2.50% 21-May-2030", "currency": "AUD", "coupon_rate": 2.5, "maturity_date": "2030-05-21", "issuer": "Commonwealth of Australia"}
+{"isin": "AU0000ACGB05", "name": "ACGB 1.00% 21-Dec-2030", "currency": "AUD", "coupon_rate": 1.0, "maturity_date": "2030-12-21", "issuer": "Commonwealth of Australia"}
+{"isin": "AU0000ACGB06", "name": "ACGB 3.75% 21-May-2034", "currency": "AUD", "coupon_rate": 3.75, "maturity_date": "2034-05-21", "issuer": "Commonwealth of Australia"}
+{"isin": "AU0000ACGB07", "name": "ACGB 3.25% 21-Jun-2039", "currency": "AUD", "coupon_rate": 3.25, "maturity_date": "2039-06-21", "issuer": "Commonwealth of Australia"}
+{"isin": "AU0000NSWT01", "name": "NSWTC 3.00% 20-Mar-2028", "currency": "AUD", "coupon_rate": 3.0, "maturity_date": "2028-03-20", "issuer": "New South Wales Treasury Corporation"}
+{"isin": "AU0000QTCB01", "name": "QTC 4.50% 22-Aug-2035", "currency": "AUD", "coupon_rate": 4.5, "maturity_date": "2035-08-22", "issuer": "Queensland Treasury Corporation"}
+{"isin": "AU0000TCVB01", "name": "TCV 2.25% 20-Nov-2034", "currency": "AUD", "coupon_rate": 2.25, "maturity_date": "2034-11-20", "issuer": "Treasury Corporation of Victoria"}

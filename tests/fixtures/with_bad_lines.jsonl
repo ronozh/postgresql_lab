@@ -1,0 +1,9 @@
+{"isin": "AU0000ACGB01", "name": "ACGB 4.25% 21-Apr-2026", "currency": "AUD", "coupon_rate": 4.25, "maturity_date": "2026-04-21", "issuer": "Commonwealth of Australia"}
+
+{"isin": "AU0000ACGB02", "name": "ACGB 0.50% 21-Sep-2026", "currency": "AUD", "coupon_rate": 0.5, "maturity_date": "2026-09-21", "issuer": "Commonwealth of Australia"}
+{"isin": "AU0000ACGB03", "name": "truncated line
+{"name": "object without isin", "currency": "AUD"}
+[1, 2, 3]
+{"isin": "", "name": "empty isin"}
+   	
+{"isin": "AU0000ACGB04", "name": "ACGB 2.50% 21-May-2030", "currency": "AUD", "coupon_rate": 2.5, "maturity_date": "2030-05-21", "issuer": "Commonwealth of Australia"}

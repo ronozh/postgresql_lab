@@ -1,0 +1,8 @@
+# Test-only dependencies, installed on the host (not in the image):
+#   uv venv --python 3.12 .venv && uv pip install -r requirements-dev.txt
+-r requirements.txt
+pytest==9.2.*
+# Required by FastAPI's TestClient.
+httpx==0.29.*
+# Starts a throwaway postgres:16 container for integration tests.
+testcontainers[postgres]==4.15.*
