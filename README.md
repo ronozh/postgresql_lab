@@ -100,6 +100,40 @@ Why this shape:
   `Depends(get_instrument_service)`, so API tests can swap in a fake with
   `app.dependency_overrides`.
 
+## ER diagram
+
+[`docs/erd.mmd`](docs/erd.mmd) is a Mermaid ER diagram **generated from the
+models**, never drawn by hand:
+
+```bash
+make docs        # or: .venv/bin/python -m scripts.gen_erd
+```
+
+It shows every table, the columns with their Postgres types, PK / FK / UK
+markers, nullability, and relationships from foreign keys. A composite
+unique key is marked UK on each of its columns, and the comment names the
+constraint. `tests/unit/test_erd.py` fails if the committed file doesn't
+match the models, so after a schema change the suite stays red until you
+regenerate.
+
+Ways to view it:
+
+- **The HTML docs:** open `docs/index.html`, then the *Data model* page. It
+  renders offline.
+- **VS Code:** any Mermaid preview extension can open `docs/erd.mmd`.
+- **A database tool reading the live schema**, such as DBeaver's ER Diagram
+  tab. The `db` service doesn't publish its port, so for local use create a
+  `docker-compose.override.yml`, which Compose loads automatically. Pick
+  another host port if 5432 is taken:
+  ```yaml
+  services:
+    db:
+      ports: ["5432:5432"]
+  ```
+  Then connect to `localhost:5432` with database `lab`, user `lab`, password
+  `lab`. This shows the database as it actually is; `erd.mmd` shows what the
+  models say it should be. `alembic check` confirms the two agree.
+
 ## Database migrations (Alembic)
 
 ### How Alembic works
