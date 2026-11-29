@@ -14,7 +14,7 @@ from sqlalchemy import create_engine, text
 from testcontainers.postgres import PostgresContainer
 
 from app.core.config import get_settings
-from app.core.db import metadata
+from app.core.db import Base
 from app.instrument.service import InstrumentService
 
 PROJECT_ROOT = Path(__file__).parents[2]
@@ -66,9 +66,9 @@ def clean_engine(engine):
     Truncating *before* (not after) means a test that crashed half-way can't
     leave rows behind for the next one. RESTART IDENTITY resets ids, so tests
     see the same ids whatever order they run in. Tables come from the shared
-    MetaData, so new features are covered automatically.
+    MetaData (Base.metadata), so new features are covered automatically.
     """
-    tables = ", ".join(t.name for t in metadata.sorted_tables)
+    tables = ", ".join(t.name for t in Base.metadata.sorted_tables)
     with engine.begin() as conn:
         conn.execute(text(f"TRUNCATE {tables} RESTART IDENTITY CASCADE"))
     return engine

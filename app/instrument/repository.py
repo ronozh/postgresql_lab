@@ -8,7 +8,7 @@ This is the only file to change when comparing insert strategies later
 
 from sqlalchemy import Connection, insert
 
-from app.instrument.models import instrument_source
+from app.instrument.models import InstrumentSource
 
 
 def insert_instruments(conn: Connection, rows: list[dict], source: str) -> int:
@@ -20,7 +20,7 @@ def insert_instruments(conn: Connection, rows: list[dict], source: str) -> int:
 
     # A list of dicts makes SQLAlchemy send one INSERT with many parameter
     # sets (executemany) rather than N separate round trips.
-    conn.execute(insert(instrument_source), values)
+    conn.execute(insert(InstrumentSource), values)
 
     # All-or-nothing transaction: if the caller's commit succeeds, every row
     # is in. That is more reliable than the driver's executemany rowcount.

@@ -4,16 +4,16 @@ import pytest
 from sqlalchemy import func, select
 
 from app.instrument.errors import DuplicateInstrument
-from app.instrument.models import instrument_source
+from app.instrument.models import InstrumentSource
 from app.instrument.schemas import IngestResult
 
 pytestmark = pytest.mark.integration
 
 
 def count_rows(engine, source=None) -> int:
-    query = select(func.count()).select_from(instrument_source)
+    query = select(func.count()).select_from(InstrumentSource)
     if source is not None:
-        query = query.where(instrument_source.c.source == source)
+        query = query.where(InstrumentSource.source == source)
     with engine.connect() as conn:
         return conn.execute(query).scalar_one()
 
@@ -27,8 +27,8 @@ def test_ingest_inserts_every_row(service, clean_engine, fixture_file):
     # The payload round-trips through JSONB unchanged.
     with clean_engine.connect() as conn:
         payload = conn.execute(
-            select(instrument_source.c.payload).where(
-                instrument_source.c.isin == "AU0000ACGB01"
+            select(InstrumentSource.payload).where(
+                InstrumentSource.isin == "AU0000ACGB01"
             )
         ).scalar_one()
     assert payload["coupon_rate"] == 4.25

@@ -1,4 +1,4 @@
-"""Engine and shared MetaData: infrastructure every feature uses.
+"""Engine and declarative Base: infrastructure every feature uses.
 
 core imports nothing from features. Features import from core.
 """
@@ -6,6 +6,7 @@ core imports nothing from features. Features import from core.
 from functools import lru_cache
 
 from sqlalchemy import Engine, MetaData, create_engine
+from sqlalchemy.orm import DeclarativeBase
 
 from app.core.config import get_settings
 
@@ -23,10 +24,20 @@ NAMING_CONVENTION = {
     "ck": "ck_%(table_name)s_%(constraint_name)s",
 }
 
-# One MetaData for the whole app. Every feature's models.py registers its
-# tables here, so one object describes the complete schema. Alembic diffs the
-# database against it (see alembic/env.py).
-metadata = MetaData(naming_convention=NAMING_CONVENTION)
+
+class Base(DeclarativeBase):
+    """Parent of every model class.
+
+    Subclasses register their tables on Base.metadata: one MetaData for the
+    whole app, so one object describes the complete schema. Alembic diffs the
+    database against it (see alembic/env.py).
+
+    Declarative classes are only used to *define* tables. Repositories still
+    run Core-style statements (insert(Model), select(Model.col)) on a
+    Connection; we don't use the ORM Session or unit of work.
+    """
+
+    metadata = MetaData(naming_convention=NAMING_CONVENTION)
 
 
 # Lazily created and cached: importing this module needs no DATABASE_URL and

@@ -7,13 +7,13 @@ runs this file.
 from alembic import context
 from sqlalchemy import create_engine, pool
 
-# Import every feature's models.py so that its tables register on the shared
-# MetaData. Autogenerate only sees tables in target_metadata: if a feature's
+# Import every feature's models.py so that its classes register their tables
+# on Base.metadata. Autogenerate only sees tables in target_metadata: if a feature's
 # models aren't imported here, autogenerate thinks the table should not exist
 # and drafts a DROP TABLE for it. Add one line per new feature (e.g. price).
 import app.instrument.models  # noqa: F401
 from app.core.config import get_settings
-from app.core.db import metadata
+from app.core.db import Base
 from app.core.logging import setup_logging
 
 config = context.config
@@ -24,7 +24,7 @@ if config.attributes.get("configure_logging", True):
     setup_logging()
 
 # The "target state": autogenerate diffs the live database against this.
-target_metadata = metadata
+target_metadata = Base.metadata
 
 # The URL comes from the same Settings the app uses (DATABASE_URL), not from
 # alembic.ini, so there is one source of truth per environment.
