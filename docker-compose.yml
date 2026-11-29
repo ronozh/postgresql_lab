@@ -1,0 +1,44 @@
+services:
+  db:
+    image: postgres:16
+    environment:
+      # Throwaway lab credentials. Never reuse these anywhere real.
+      POSTGRES_USER: lab
+      POSTGRES_PASSWORD: lab
+      POSTGRES_DB: lab
+    volumes:
+      # Named volume: data survives `docker compose down` but is wiped by
+      # `docker compose down -v`, which is how we reset.
+      - pgdata:/var/lib/postgresql/data
+    healthcheck:
+      # -h 127.0.0.1 forces TCP. On first boot the image runs a temporary
+      # server on the Unix socket only (for init scripts) and then restarts.
+      # A socket check could report "ready" during that window.
+      test: ["CMD-SHELL", "pg_isready -h 127.0.0.1 -U lab -d lab"]
+      interval: 2s
+      timeout: 3s
+      retries: 15
+
+  api:
+    build: .
+    environment:
+      # "db" is the service name; Compose's network DNS resolves it.
+      # postgresql+psycopg selects the psycopg 3 driver (the plain
+      # "postgresql://" would mean psycopg2).
+      DATABASE_URL: postgresql+psycopg://lab:lab@db:5432/lab
+      LOG_LEVEL: INFO
+      # Set to "true" to log every SQL statement SQLAlchemy sends.
+      SQL_ECHO: "false"
+    ports:
+      - "8000:8000"
+    volumes:
+      # :ro, so the API can read the input files but can never change them.
+      - ./data:/data:ro
+    depends_on:
+      db:
+        # Wait for the healthcheck above to pass, not just for the container
+        # to start. Otherwise create_tables() could race Postgres startup.
+        condition: service_healthy
+
+volumes:
+  pgdata:

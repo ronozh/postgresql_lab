@@ -1,0 +1,6 @@
+# Pinned to minor versions so a rebuild next month behaves the same as today.
+fastapi==0.115.*
+uvicorn==0.32.*
+SQLAlchemy==2.0.*
+# [binary] ships its own libpq, so the slim Python image needs no apt packages.
+psycopg[binary]==3.2.*
