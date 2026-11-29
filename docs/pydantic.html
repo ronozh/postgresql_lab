@@ -1,0 +1,210 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>Pydantic · postgresql_lab</title>
+  <link rel="stylesheet" href="assets/style.css">
+</head>
+<body>
+  <header class="top">
+    <a class="brand" href="index.html">postgresql_lab</a>
+    <span class="tag">project documentation · opens offline</span>
+  </header>
+  <div class="layout">
+    <nav class="side" aria-label="Pages">
+      <ol>
+      <li class="part">Start here</li>
+      <li><a href="index.html">Overview and course map</a></li>
+      <li><a href="big-picture.html">The big picture</a></li>
+      <li class="part">Foundations</li>
+      <li><a href="python.html">Python you will meet</a></li>
+      <li><a href="uvicorn.html">uvicorn and ASGI</a></li>
+      <li><a href="fastapi.html">FastAPI</a></li>
+      <li><a href="pydantic.html" class="current" aria-current="page">Pydantic</a></li>
+      <li><a href="dependency-injection.html">Dependency injection</a></li>
+      <li><a href="middleware.html">Middleware</a></li>
+      <li><a href="logging.html">Logging</a></li>
+      <li><a href="sqlalchemy.html">SQLAlchemy and models</a></li>
+      <li class="part">This codebase</li>
+      <li><a href="structure.html">Code structure</a></li>
+      <li><a href="bootstrap.html">Bootstrap and entry point</a></li>
+      <li><a href="request-lifecycle.html">Request lifecycle</a></li>
+      <li><a href="data-model.html">Data model</a></li>
+      <li><a href="api.html">API reference</a></li>
+      <li class="part">Building</li>
+      <li><a href="migrations.html">Migrations</a></li>
+      <li><a href="testing.html">Testing</a></li>
+      <li><a href="tdd.html">TDD workflow</a></li>
+      <li class="part">Reference</li>
+      <li><a href="glossary.html">Glossary</a></li>
+      </ol>
+    </nav>
+    <main>
+<h1>Pydantic</h1>
+<p class="lead">Pydantic turns untrusted data (JSON bodies, query strings, environment variables, vendor files) into typed Python objects, or explains precisely why it can't. FastAPI uses it for every request and response; this project also uses it for settings.</p>
+
+<div class="learn"><strong>You will learn</strong>
+<ul>
+  <li>The mental model: a class declares a shape, construction validates and converts.</li>
+  <li>Field types and constraints, validators, and the configuration options worth knowing.</li>
+  <li>Serialising back out (<code>model_dump</code>), and why JSON mode matters for dates and decimals.</li>
+  <li>Settings from the environment, and how to write <code>schemas.py</code> well.</li>
+</ul></div>
+
+<h2>The mental model</h2>
+<p>A <code>BaseModel</code> subclass declares fields with type hints. <strong>Creating an instance validates</strong>: each input is checked against its type and constraints and, where it is unambiguous, <strong>converted</strong>. If anything fails you get one <code>ValidationError</code> listing every problem. If construction succeeds, the object is guaranteed to have the declared shape, so the rest of your code can trust it.</p>
+<pre><code>class Bond(BaseModel):
+    isin: str = Field(min_length=12, max_length=12, pattern=r"^[A-Z]{2}[A-Z0-9]{9}[0-9]$")
+    coupon_rate: Decimal = Field(ge=0, le=100, decimal_places=4)
+    maturity_date: date
+    currency: Literal["AUD", "USD", "EUR"] = "AUD"
+    tags: list[str] = []
+
+b = Bond(isin="AU0000ACGB01", coupon_rate="4.25", maturity_date="2029-04-21")
+# Bond(isin='AU0000ACGB01', coupon_rate=Decimal('4.25'),
+#      maturity_date=datetime.date(2029, 4, 21), currency='AUD', tags=[])</code></pre>
+<p>The strings <code>"4.25"</code> and <code>"2029-04-21"</code> became a <code>Decimal</code> and a <code>date</code>. Invalid input:</p>
+<pre><code>Bond(isin="au1", coupon_rate="abc", maturity_date="2029-13-01")
+
+3 validation errors for Bond
+isin
+  String should have at least 12 characters [type=string_too_short, input_value='au1', input_type=str]
+coupon_rate
+  Input should be a valid decimal [type=decimal_parsing, input_value='abc', input_type=str]
+maturity_date
+  Input should be a valid date or datetime, month value is outside expected range of 1-12 [type=date_from_datetime_parsing, ...]</code></pre>
+<p>Inside FastAPI, this <code>ValidationError</code> is exactly what becomes the 422 response: the same <code>type</code>, <code>loc</code> and <code>msg</code>.</p>
+<div class="note"><strong>Validate at the edge, trust inside.</strong> Data is checked once, where it enters (request body, settings, file line). Services and repositories then work with typed objects and don't re-check types. Business rules that need the database (does this ISIN already exist?) belong in the service, not in a validator.</div>
+
+<h2>Types and conversion</h2>
+<p>By default Pydantic is <em>lax</em>: it converts when the meaning is clear and refuses when it isn't.</p>
+<table>
+  <tr><th>Field type</th><th>Accepts</th><th>Rejects</th></tr>
+  <tr><td><code>int</code></td><td><code>10</code>, <code>"10"</code></td><td><code>"10.5"</code> (<code>int_parsing</code>), <code>10.5</code></td></tr>
+  <tr><td><code>float</code> / <code>Decimal</code></td><td><code>1.5</code>, <code>"1.5"</code></td><td><code>"abc"</code></td></tr>
+  <tr><td><code>bool</code></td><td><code>true</code>, <code>"true"</code>, <code>"1"</code>, <code>"yes"</code>, <code>"off"</code></td><td><code>"maybe"</code></td></tr>
+  <tr><td><code>date</code> / <code>datetime</code></td><td>ISO 8601 strings, <code>"2026-11-29T11:11:49Z"</code> (timezone kept)</td><td><code>"yesterday"</code>, <code>"29/11/2026"</code></td></tr>
+  <tr><td><code>Literal[...]</code> / <code>Enum</code></td><td>one of the listed values</td><td>anything else</td></tr>
+  <tr><td><code>str | None</code></td><td>a string or <code>null</code></td><td></td></tr>
+  <tr><td><code>dict[str, Any]</code>, <code>list[X]</code></td><td>JSON objects / arrays; items validated as <code>X</code></td><td></td></tr>
+  <tr><td>another <code>BaseModel</code></td><td>a nested object, validated recursively</td><td></td></tr>
+</table>
+<p>Use <code>Decimal</code> for money and rates (floats can't represent 0.1 exactly), <code>datetime</code> with timezones (our <code>received_at</code> comes back as UTC), and <code>Literal</code> or <code>Enum</code> for closed sets. For no conversion at all, use <code>Field(strict=True)</code> or <code>ConfigDict(strict=True)</code>.</p>
+
+<h2>Field: defaults and constraints</h2>
+<ul>
+  <li><strong>Required vs optional</strong>: no default means required. <code>x: str | None = None</code> is optional. <code>x: str | None</code> without a default is <em>required but may be null</em>, which is rarely what you want.</li>
+  <li><strong>Constraints</strong>: <code>Field(gt=, ge=, lt=, le=, min_length=, max_length=, pattern=, decimal_places=, max_digits=)</code>.</li>
+  <li><strong>Docs</strong>: <code>Field(description="...", examples=["AU0000ACGB01"])</code> shows up in <code>/docs</code>.</li>
+  <li><strong>Mutable defaults are safe</strong>: <code>tags: list[str] = []</code> gives each instance its own list. <code>Field(default_factory=list)</code> says the same explicitly.</li>
+  <li><strong>Reusable types</strong>: <code>Isin = Annotated[str, Field(pattern=r"^[A-Z]{2}[A-Z0-9]{9}[0-9]$")]</code>, then <code>isin: Isin</code> in every schema.</li>
+</ul>
+
+<h2>Validators: rules types can't express</h2>
+<pre><code>class IngestRequest(BaseModel):
+    model_config = ConfigDict(extra="forbid", str_strip_whitespace=True)
+    file_path: str
+    source: str = Field(min_length=1)
+
+    @field_validator("source")
+    @classmethod
+    def upper_source(cls, v: str) -&gt; str:
+        return v.upper()
+
+IngestRequest(file_path="/data/a.jsonl", source="  vendor_a ")
+# file_path='/data/a.jsonl' source='VENDOR_A'</code></pre>
+<pre><code>class Window(BaseModel):
+    start: date
+    end: date
+
+    @model_validator(mode="after")
+    def check_order(self):
+        if self.end &lt; self.start:
+            raise ValueError("end must not be before start")
+        return self
+
+# 1 validation error for Window
+#   Value error, end must not be before start [type=value_error, ...]</code></pre>
+<ul>
+  <li><strong><code>@field_validator("name")</code></strong> checks or normalises one field after its type is validated. Return the (possibly changed) value; raise <code>ValueError</code> to reject.</li>
+  <li><strong><code>@model_validator(mode="after")</code></strong> sees the whole object: for rules across fields.</li>
+  <li>Keep validators <strong>pure and fast</strong>: no database calls, no network. They run on every construction.</li>
+</ul>
+<p>(These examples are not in the repo. The real <code>IngestRequest</code> is two plain <code>str</code> fields; see "Writing schemas.py" below for when to add more.)</p>
+
+<h2>Model configuration</h2>
+<table>
+  <tr><th><code>model_config = ConfigDict(...)</code></th><th>Effect</th><th>Use for</th></tr>
+  <tr><td><code>extra="forbid"</code></td><td>Unknown fields are an error (<code>extra_forbidden</code>). Default is <code>"ignore"</code>: silently dropped.</td><td>Request bodies where a typo (<code>"sorce"</code>) should be caught rather than ignored.</td></tr>
+  <tr><td><code>str_strip_whitespace=True</code></td><td>Trim strings.</td><td>Human-typed input.</td></tr>
+  <tr><td><code>frozen=True</code></td><td>Instances are immutable (assignment raises <code>frozen_instance</code>); use <code>model_copy(update={...})</code> for a changed copy.</td><td>Value objects, results.</td></tr>
+  <tr><td><code>from_attributes=True</code></td><td><code>Model.model_validate(obj)</code> reads attributes from any object (an ORM instance, a dataclass).</td><td>Building responses from objects that aren't dicts.</td></tr>
+  <tr><td><code>populate_by_name=True</code> + <code>Field(alias="couponRate")</code></td><td>Accept the external name (and the Python name); <code>model_dump(by_alias=True)</code> writes it back.</td><td>Vendor or client formats with camelCase keys.</td></tr>
+</table>
+
+<h2>Getting data in and out</h2>
+<table>
+  <tr><th>Call</th><th>Does</th></tr>
+  <tr><td><code>Model(**kwargs)</code> / <code>Model.model_validate(dict)</code></td><td>Validate from Python data. <code>StoredInstrument(**row)</code> in the service is this.</td></tr>
+  <tr><td><code>Model.model_validate_json(text)</code></td><td>Parse and validate JSON text in one fast step.</td></tr>
+  <tr><td><code>m.model_dump()</code></td><td>To a dict of Python objects (<code>Decimal</code>, <code>date</code> stay as they are).</td></tr>
+  <tr><td><code>m.model_dump(mode="json")</code></td><td>To a dict of JSON-safe values: <code>Decimal('4.25')</code> → <code>"4.25"</code>, <code>date</code> → <code>"2029-04-21"</code>.</td></tr>
+  <tr><td><code>m.model_dump_json()</code></td><td>Straight to a JSON string.</td></tr>
+  <tr><td><code>include=</code>, <code>exclude=</code>, <code>exclude_none=</code>, <code>exclude_defaults=</code>, <code>by_alias=</code></td><td>Shape the output.</td></tr>
+  <tr><td><code>m.model_copy(update={...})</code></td><td>A copy with some fields changed (not re-validated).</td></tr>
+</table>
+<p>The service logs <code>result.model_dump()</code>; FastAPI uses the JSON mode to write responses. Note that <code>Decimal</code> serialises to a JSON <em>string</em>, which keeps precision; clients must expect <code>"4.25"</code>, not <code>4.25</code>.</p>
+
+<h2>Settings from the environment</h2>
+<p><code>pydantic-settings</code> applies the same validation to configuration:</p>
+<pre><code>class Settings(BaseSettings):
+    database_url: str            # required: DATABASE_URL must be set
+    log_level: str = "INFO"
+    sql_echo: bool = False       # "true", "1", "yes" all work
+
+@lru_cache
+def get_settings() -&gt; Settings:
+    return Settings()</code></pre>
+<ul>
+  <li>Each field is read from the environment variable of the same name, <strong>case-insensitively</strong> (<code>DATABASE_URL</code> → <code>database_url</code>), and converted to the field's type.</li>
+  <li>A missing required variable is a <code>ValidationError</code> at start-up: <em>fail fast</em>, instead of a confusing error on the first request.</li>
+  <li><code>@lru_cache</code> reads the environment once. Tests change the variable and call <code>get_settings.cache_clear()</code>.</li>
+  <li>Useful extras: <code>model_config = SettingsConfigDict(env_file=".env", env_prefix="LAB_")</code>; <code>SecretStr</code> for passwords (prints as <code>**********</code>, read with <code>.get_secret_value()</code>).</li>
+</ul>
+<p>Adding a setting is a <a href="recipes.html#setting">recipe</a>.</p>
+
+<h2>Writing schemas.py</h2>
+<ul>
+  <li><strong>One module per feature</strong>, holding everything that crosses its boundary: request bodies (<code>XxxRequest</code> or <code>XxxCreate</code>), responses (<code>XxxResult</code>, <code>StoredXxx</code>, <code>XxxOut</code>), and service results.</li>
+  <li><strong>Separate input and output models</strong> even if they look alike today. Inputs say what a client may send (no <code>id</code>, no <code>received_at</code>); outputs say what you promise to return. They diverge quickly.</li>
+  <li><strong>Never reuse a SQLAlchemy model as a schema.</strong> Tables and API contracts change for different reasons (see <a href="big-picture.html">The big picture</a>).</li>
+  <li><strong>Precise types and constraints</strong> instead of <code>str</code> plus checks in the service. They validate, document and convert in one place.</li>
+  <li><strong>Decide on <code>extra</code> deliberately.</strong> <code>"forbid"</code> on requests catches client typos; leave the default for data you only partly model (this project stores vendor payloads whole as <code>dict[str, Any]</code>, precisely so unmodelled fields are kept).</li>
+  <li><strong>No business logic or I/O</strong> in schemas, only shape and simple normalisation.</li>
+  <li><strong>Comment the why</strong>: what the schema is for and who sends or receives it, as <code>schemas.py</code> here does.</li>
+</ul>
+
+<h2>Common mistakes</h2>
+<ul>
+  <li><strong><code>float</code> for money</strong>: use <code>Decimal</code>.</li>
+  <li><strong>Naive datetimes</strong>: a <code>datetime</code> without a timezone is ambiguous. Store <code>timestamptz</code>, return aware datetimes.</li>
+  <li><strong>Pydantic v1 habits</strong>: <code>.dict()</code>, <code>.json()</code>, <code>parse_obj</code>, <code>@validator</code>, <code>class Config</code> are v1 names. In v2 they are <code>model_dump</code>, <code>model_dump_json</code>, <code>model_validate</code>, <code>@field_validator</code>, <code>model_config</code>.</li>
+  <li><strong>Optional by accident</strong>: <code>x: str | None</code> without <code>= None</code> is still required.</li>
+</ul>
+
+<h2>Further reading</h2>
+<ul>
+  <li><a href="https://docs.pydantic.dev/latest/concepts/models/">Pydantic: models</a>, <a href="https://docs.pydantic.dev/latest/concepts/fields/">fields</a>, <a href="https://docs.pydantic.dev/latest/concepts/validators/">validators</a>, <a href="https://docs.pydantic.dev/latest/concepts/conversion_table/">conversion table</a></li>
+  <li><a href="https://docs.pydantic.dev/latest/concepts/pydantic_settings/">pydantic-settings</a></li>
+  <li><a href="https://fastapi.tiangolo.com/tutorial/body/">FastAPI: request body</a></li>
+</ul>
+
+      <footer class="pager">
+        <a href="fastapi.html">← FastAPI</a>
+        <a href="dependency-injection.html">Dependency injection →</a>
+      </footer>
+    </main>
+  </div>
+</body>
+</html>

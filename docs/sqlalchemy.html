@@ -1,0 +1,320 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>SQLAlchemy and models · postgresql_lab</title>
+  <link rel="stylesheet" href="assets/style.css">
+</head>
+<body>
+  <header class="top">
+    <a class="brand" href="index.html">postgresql_lab</a>
+    <span class="tag">project documentation · opens offline</span>
+  </header>
+  <div class="layout">
+    <nav class="side" aria-label="Pages">
+      <ol>
+      <li class="part">Start here</li>
+      <li><a href="index.html">Overview and course map</a></li>
+      <li><a href="big-picture.html">The big picture</a></li>
+      <li class="part">Foundations</li>
+      <li><a href="python.html">Python you will meet</a></li>
+      <li><a href="uvicorn.html">uvicorn and ASGI</a></li>
+      <li><a href="fastapi.html">FastAPI</a></li>
+      <li><a href="pydantic.html">Pydantic</a></li>
+      <li><a href="dependency-injection.html">Dependency injection</a></li>
+      <li><a href="middleware.html">Middleware</a></li>
+      <li><a href="logging.html">Logging</a></li>
+      <li><a href="sqlalchemy.html" class="current" aria-current="page">SQLAlchemy and models</a></li>
+      <li class="part">This codebase</li>
+      <li><a href="structure.html">Code structure</a></li>
+      <li><a href="bootstrap.html">Bootstrap and entry point</a></li>
+      <li><a href="request-lifecycle.html">Request lifecycle</a></li>
+      <li><a href="data-model.html">Data model</a></li>
+      <li><a href="api.html">API reference</a></li>
+      <li class="part">Building</li>
+      <li><a href="migrations.html">Migrations</a></li>
+      <li><a href="testing.html">Testing</a></li>
+      <li><a href="tdd.html">TDD workflow</a></li>
+      <li class="part">Reference</li>
+      <li><a href="glossary.html">Glossary</a></li>
+      </ol>
+    </nav>
+    <main>
+<h1>SQLAlchemy and models</h1>
+<p class="lead">SQLAlchemy is how the code talks to PostgreSQL: it manages connections and transactions, describes tables as Python classes, and builds SQL from Python expressions. This page covers the mental model, how to write a model file, and a cookbook of the statements you will need, all run against PostgreSQL 16.</p>
+
+<div class="learn"><strong>You will learn</strong>
+<ul>
+  <li>Engine, connection, transaction, result: what each is and who owns it in this codebase.</li>
+  <li>How to write <code>app/db/models/&lt;domain&gt;.py</code>: types, nullability, defaults, constraints, indexes, foreign keys.</li>
+  <li>The statements you will write most: select, insert, update, delete, upsert, JSONB queries, joins, and how to read results.</li>
+  <li>Why this project uses Core-style statements instead of the ORM Session, and the mistakes to avoid.</li>
+</ul></div>
+
+<h2>The mental model</h2>
+<table>
+  <tr><th>Object</th><th>What it is</th><th>Lifetime</th><th>Here</th></tr>
+  <tr><td><code>Engine</code></td><td>Knows the database URL and owns a <strong>pool</strong> of open connections. Thread-safe.</td><td>One per process</td><td><code>get_engine()</code> in <code>app/db/engine.py</code>, cached</td></tr>
+  <tr><td><code>Connection</code></td><td>One connection checked out of the pool. Not thread-safe: one user at a time.</td><td>One unit of work</td><td>opened by the <strong>service</strong>, passed to the repository</td></tr>
+  <tr><td>Transaction</td><td>Statements that commit or roll back together.</td><td>Inside a connection</td><td><code>with engine.begin() as conn:</code></td></tr>
+  <tr><td>Statement</td><td>A Python object that compiles to SQL: <code>select(...)</code>, <code>insert(...)</code>.</td><td>Built per call</td><td>in the <strong>repository</strong></td></tr>
+  <tr><td><code>Result</code></td><td>The rows a statement returned, read with <code>.all()</code>, <code>.scalar_one()</code>, <code>.mappings()</code>.</td><td>Read before the connection closes</td><td>returned by repository functions</td></tr>
+  <tr><td>Model / <code>Table</code></td><td>A description of a table: name, columns, types, constraints.</td><td>Module level, once</td><td><code>app/db/models/</code>, all on <code>Base.metadata</code></td></tr>
+</table>
+<p>SQLAlchemy has two layers. <strong>Core</strong> is SQL expressed in Python: you write statements and execute them on a connection. The <strong>ORM</strong> adds a <code>Session</code> that tracks Python objects and writes their changes back. This project uses declarative ORM <em>classes</em> to define tables (the modern, typed way) but executes <strong>Core-style statements</strong> on connections, not a Session. The SQL stays visible, bulk operations have no per-object overhead, and there is no hidden state about which objects are loaded or dirty.</p>
+
+<h2>Transactions: begin() and connect()</h2>
+<pre><code>with engine.begin() as conn:      # write path (ingest)
+    conn.execute(...)
+    conn.execute(...)
+# block ended normally -&gt; COMMIT; it raised -&gt; ROLLBACK, then re-raise
+# the connection goes back to the pool either way
+
+with engine.connect() as conn:    # read path (get_instrument)
+    row = conn.execute(...).one_or_none()
+# no commit: anything not committed is rolled back on close</code></pre>
+<p>Verified against the database: an <code>update</code> run inside <code>engine.connect()</code> without <code>conn.commit()</code> was gone afterwards (<code>0</code> rows changed); with <code>conn.commit()</code> it stayed. So:</p>
+<ul>
+  <li><strong><code>engine.begin()</code> for anything that writes.</strong> Commit and rollback are automatic, so they can't be forgotten.</li>
+  <li><strong><code>engine.connect()</code> for reads.</strong> Nothing to commit. (PostgreSQL still runs the reads in a transaction, rolled back on close.)</li>
+  <li><strong>Savepoints</strong> for "try this part, keep the rest": inside a transaction, <code>with conn.begin_nested():</code> rolls back only its own block if it raises, and the outer transaction continues.</li>
+  <li><strong>Who opens the transaction?</strong> The service: "one business action = one transaction" is a business decision. Repositories never commit, so several repository calls (even from different features) can share one transaction. See <a href="layers.html">Writing each layer</a>.</li>
+</ul>
+
+<h2 id="models">Writing a model file</h2>
+<p>The existing model, <code>app/db/models/instrument.py</code>:</p>
+<pre><code>class InstrumentSource(Base):
+    __tablename__ = "instrument_source"
+    __table_args__ = (UniqueConstraint("isin", "source"),)
+
+    id: Mapped[int] = mapped_column(BigInteger, Identity(), primary_key=True)
+    isin: Mapped[str] = mapped_column(Text)
+    source: Mapped[str] = mapped_column(Text)
+    payload: Mapped[dict[str, Any]] = mapped_column(JSONB)
+    payload_hash: Mapped[str | None] = mapped_column(Text)
+    received_at: Mapped[datetime] = mapped_column(
+        DateTime(timezone=True), server_default=func.now()
+    )</code></pre>
+<ul>
+  <li><strong><code>class X(Base)</code></strong> registers the table on <code>Base.metadata</code> the moment the class is defined (at import). That is why <code>app/db/models/__init__.py</code> must import every module.</li>
+  <li><strong><code>__tablename__</code></strong>: singular, <code>snake_case</code>, names what one row is.</li>
+  <li><strong><code>Mapped[T]</code></strong> sets <strong>nullability</strong>: <code>Mapped[str]</code> is <code>NOT NULL</code>, <code>Mapped[str | None]</code> allows NULL.</li>
+  <li><strong><code>mapped_column(SqlType, ...)</code></strong> sets the <strong>SQL type</strong>. Always give it explicitly: without it, <code>Mapped[str]</code> becomes <code>VARCHAR</code>, not <code>TEXT</code>.</li>
+  <li><strong><code>__table_args__</code></strong> holds table-level constraints and indexes, as a tuple (note the trailing comma for one item).</li>
+</ul>
+
+<h3>Choosing column types (PostgreSQL)</h3>
+<table>
+  <tr><th>Data</th><th>Python hint</th><th><code>mapped_column(...)</code></th><th>Why</th></tr>
+  <tr><td>Surrogate key</td><td><code>int</code></td><td><code>BigInteger, Identity(), primary_key=True</code></td><td>64-bit never runs out; <code>IDENTITY</code> is the SQL-standard successor to <code>SERIAL</code>.</td></tr>
+  <tr><td>Text of any length</td><td><code>str</code></td><td><code>Text</code></td><td>In PostgreSQL <code>text</code> and <code>varchar</code> perform the same; limit lengths with a check or in Pydantic, not the type.</td></tr>
+  <tr><td>Money, prices, rates</td><td><code>Decimal</code></td><td><code>Numeric(18, 6)</code></td><td>Exact. Never <code>Float</code> for money.</td></tr>
+  <tr><td>Counts, quantities</td><td><code>int</code></td><td><code>Integer</code> / <code>BigInteger</code></td><td></td></tr>
+  <tr><td>Calendar date</td><td><code>date</code></td><td><code>Date</code></td><td>Business dates (price date, maturity) have no time or zone.</td></tr>
+  <tr><td>Moment in time</td><td><code>datetime</code></td><td><code>DateTime(timezone=True)</code></td><td><code>timestamptz</code>: stored in UTC, returned timezone-aware. Plain <code>timestamp</code> loses the zone.</td></tr>
+  <tr><td>Flag</td><td><code>bool</code></td><td><code>Boolean</code></td><td></td></tr>
+  <tr><td>Closed set of values</td><td><code>str</code></td><td><code>Text</code> + <code>CheckConstraint("status IN ('new', 'done')", name="status_valid")</code></td><td>Easier to change in a migration than a PostgreSQL <code>ENUM</code> type.</td></tr>
+  <tr><td>Semi-structured document</td><td><code>dict[str, Any]</code></td><td><code>JSONB</code></td><td>Stored parsed, indexable, queryable. Use for data you don't own (vendor payloads); use real columns for data you query and constrain.</td></tr>
+</table>
+
+<h3>Defaults</h3>
+<ul>
+  <li><strong><code>server_default=func.now()</code></strong>: the database fills the value (<code>DEFAULT now()</code> in the DDL). Applies to every writer, including SQL scripts and other services. Preferred.</li>
+  <li><strong><code>default=...</code></strong>: SQLAlchemy fills it in Python, only for inserts made through SQLAlchemy. Use for values the database can't compute.</li>
+  <li>A <code>server_default</code> also makes a migration that adds a <code>NOT NULL</code> column to a populated table possible (see <a href="migrations.html">Migrations</a>).</li>
+</ul>
+
+<h3>Constraints, indexes and foreign keys</h3>
+<p>A model using all of them (an example, not in the repo), and the DDL it produces through this project's naming convention:</p>
+<pre><code>class DemoPrice(Base):
+    __tablename__ = "demo_price"
+    __table_args__ = (
+        UniqueConstraint("instrument_id", "price_date"),
+        CheckConstraint("price &gt; 0", name="price_positive"),
+        Index(None, "price_date"),
+    )
+    id: Mapped[int] = mapped_column(BigInteger, Identity(), primary_key=True)
+    instrument_id: Mapped[int] = mapped_column(
+        BigInteger, ForeignKey("instrument_source.id", ondelete="CASCADE"))
+    price_date: Mapped[date] = mapped_column(Date)
+    price: Mapped[Decimal] = mapped_column(Numeric(18, 6))
+    note: Mapped[str | None] = mapped_column(Text)</code></pre>
+<pre><code>CREATE TABLE demo_price (
+	id BIGINT GENERATED BY DEFAULT AS IDENTITY,
+	instrument_id BIGINT NOT NULL,
+	price_date DATE NOT NULL,
+	price NUMERIC(18, 6) NOT NULL,
+	note TEXT,
+	CONSTRAINT pk_demo_price PRIMARY KEY (id),
+	CONSTRAINT uq_demo_price_instrument_id_price_date UNIQUE (instrument_id, price_date),
+	CONSTRAINT ck_demo_price_price_positive CHECK (price &gt; 0),
+	CONSTRAINT fk_demo_price_instrument_id_instrument_source FOREIGN KEY(instrument_id)
+	    REFERENCES instrument_source (id) ON DELETE CASCADE
+)
+CREATE INDEX ix_demo_price_price_date ON demo_price (price_date)</code></pre>
+<ul>
+  <li><strong>Every name was generated</strong> (<code>pk_</code>, <code>uq_</code>, <code>ck_</code>, <code>fk_</code>, <code>ix_</code>). A check constraint needs a short <code>name=</code> that the convention prefixes; <code>Index(None, ...)</code> lets the convention name the index.</li>
+  <li><strong>Unique constraints</strong> encode business identity ("one price per instrument per day"). The database enforces it even under concurrent writers, which application code can't. A unique constraint also creates an index on its columns.</li>
+  <li><strong>Check constraints</strong> keep impossible values out, whoever writes.</li>
+  <li><strong>Foreign keys</strong> guarantee the referenced row exists. Choose <code>ondelete</code> deliberately: <code>CASCADE</code> deletes children (verified: deleting the instrument deleted its prices), the default (<code>NO ACTION</code>, like <code>RESTRICT</code>) refuses to delete a row that is still referenced.</li>
+  <li><strong>Indexes</strong> for columns you filter, join or sort on and that aren't already the leading column of a unique constraint. Each index slows writes a little, so add them for real queries, not speculatively.</li>
+</ul>
+<p>This codebase uses foreign keys but no ORM <code>relationship()</code>: joins are written explicitly in the repository (see below).</p>
+
+<h3>Model file checklist</h3>
+<ol>
+  <li>One module per domain in <code>app/db/models/</code>, imported in <code>__init__.py</code> and listed in <code>__all__</code>.</li>
+  <li>A docstring saying what the tables are for; comments for every non-obvious choice (why nullable, why this unique key).</li>
+  <li>Explicit SQL type on every column; <code>Mapped[... | None]</code> only for columns that may truly be empty.</li>
+  <li>Identity <code>BigInteger</code> primary key; business identity as a unique constraint.</li>
+  <li><code>timestamptz</code> for moments, <code>Date</code> for business dates, <code>Numeric</code> for money.</li>
+  <li>No hand-written constraint names; the convention does it.</li>
+  <li>No logic: models describe tables. Queries live in repositories.</li>
+  <li>Then: migration, <code>alembic check</code>, <code>make docs</code> (see <a href="migrations.html">Migrations</a>).</li>
+</ol>
+
+<h2>Statement cookbook</h2>
+<p>All examples use <code>T = InstrumentSource</code> and ran against PostgreSQL 16; the SQL shown is what SQLAlchemy generated.</p>
+
+<h3>Select</h3>
+<pre><code>stmt = (select(T.isin, T.source)
+        .where(T.source == "VENDOR_A")
+        .order_by(T.isin.desc())
+        .limit(10).offset(0))
+conn.execute(stmt).mappings().all()
+# SELECT instrument_source.isin, instrument_source.source FROM instrument_source
+#  WHERE instrument_source.source = %(source_1)s ORDER BY instrument_source.isin DESC
+#  LIMIT %(param_1)s OFFSET %(param_2)s
+# -&gt; [{'isin': 'AU0000ACGB02', 'source': 'VENDOR_A'}, {'isin': 'AU0000ACGB01', 'source': 'VENDOR_A'}]</code></pre>
+<ul>
+  <li>Several conditions in <code>.where(a, b)</code> are joined with <code>AND</code>; use <code>or_(a, b)</code> for <code>OR</code>.</li>
+  <li>Operators: <code>==</code>, <code>!=</code>, <code>&lt;</code>, <code>.in_([...])</code>, <code>.is_(None)</code>, <code>.like("AU%")</code>, <code>.between(a, b)</code>.</li>
+  <li>Values are always sent as <strong>bound parameters</strong> (<code>%(source_1)s</code>), never pasted into the SQL text, so SQL injection is impossible.</li>
+  <li>Select only the columns you need, as the repository does, rather than whole rows.</li>
+</ul>
+
+<h3>Reading results</h3>
+<table>
+  <tr><th>Call</th><th>Returns</th><th>Use when</th></tr>
+  <tr><td><code>.mappings().all()</code></td><td>list of dict-like rows</td><td>Several rows to turn into schemas (<code>Model(**row)</code>).</td></tr>
+  <tr><td><code>.mappings().one_or_none()</code></td><td>one dict-like row or <code>None</code>; raises if more than one</td><td>Lookup by a unique key (<code>get_instrument</code>).</td></tr>
+  <tr><td><code>.scalars().all()</code></td><td>list of the first column's values</td><td>A list of ids or ISINs.</td></tr>
+  <tr><td><code>.scalar_one()</code></td><td>one value; raises if zero or several rows</td><td><code>select(func.count())</code>, <code>RETURNING id</code>.</td></tr>
+  <tr><td><code>.scalar_one_or_none()</code></td><td>one value or <code>None</code></td><td>Optional single value.</td></tr>
+  <tr><td><code>.one()</code> / <code>.all()</code></td><td>tuple-like <code>Row</code>s</td><td>Unpacking: <code>new_id, received = conn.execute(...).one()</code>.</td></tr>
+  <tr><td><code>.rowcount</code></td><td>rows affected</td><td>After <code>update</code> / <code>delete</code>.</td></tr>
+</table>
+<p>Prefer the strict forms (<code>one</code>, <code>one_or_none</code>, <code>scalar_one</code>) over <code>.first()</code>: they fail loudly if your assumption about the number of rows is wrong.</p>
+
+<h3>Insert</h3>
+<pre><code># many rows: one statement, many parameter sets (what the ingest repository does)
+conn.execute(insert(T), [
+    {"isin": "AU0000ACGB01", "source": "VENDOR_A", "payload": {...}},
+    {"isin": "AU0000ACGB02", "source": "VENDOR_A", "payload": {...}},
+])
+
+# one row, getting generated values back
+stmt = insert(T).values(isin="AU0000ACGB03", source="VENDOR_B", payload={...}).returning(T.id, T.received_at)
+new_id, received = conn.execute(stmt).one()
+# INSERT INTO instrument_source (isin, source, payload) VALUES (%(isin)s, %(source)s, %(payload)s::JSONB)
+#  RETURNING instrument_source.id, instrument_source.received_at
+# -&gt; 3, datetime with tzinfo UTC</code></pre>
+
+<h3>Update and delete</h3>
+<pre><code>stmt = update(T).where(T.isin == "AU0000ACGB02", T.source == "VENDOR_A").values(payload_hash="abc")
+conn.execute(stmt).rowcount        # -&gt; 1
+
+conn.execute(delete(T).where(T.id == some_id)).rowcount</code></pre>
+<div class="warn">An <code>update</code> or <code>delete</code> without <code>.where(...)</code> changes <strong>every row</strong>. Check <code>rowcount</code> when you expect exactly one.</div>
+
+<h3>Upsert: INSERT … ON CONFLICT</h3>
+<p>PostgreSQL-specific, so it uses <code>sqlalchemy.dialects.postgresql.insert</code>:</p>
+<pre><code>from sqlalchemy.dialects.postgresql import insert as pg_insert
+
+# Skip rows whose key already exists; RETURNING tells you which were inserted.
+stmt = (pg_insert(DemoPrice).values(rows)
+        .on_conflict_do_nothing(index_elements=["instrument_id", "price_date"])
+        .returning(DemoPrice.price_date))
+conn.execute(stmt).scalars().all()      # -&gt; [datetime.date(2026, 11, 29)]  (the two existing dates skipped)
+
+# Update the existing row instead, but only if something changed.
+ins = pg_insert(DemoPrice).values(instrument_id=1, price_date=date(2026, 11, 29), price=Decimal("102.75"))
+stmt = ins.on_conflict_do_update(
+    constraint="uq_demo_price_instrument_id_price_date",
+    set_={"price": ins.excluded.price},
+    where=DemoPrice.price != ins.excluded.price,
+).returning(DemoPrice.price)
+# ... ON CONFLICT ON CONSTRAINT uq_demo_price_instrument_id_price_date
+#     DO UPDATE SET price = excluded.price WHERE demo_price.price != excluded.price
+# -&gt; [Decimal('102.750000')]</code></pre>
+<p><code>excluded</code> is the row you tried to insert. Name the conflict target by columns (<code>index_elements</code>) or by the generated constraint name. Overwriting is a business decision: this project's rule is never to overwrite silently, so an upsert that updates must be deliberate and reported (the planned <code>payload_hash</code> re-ingest is exactly that).</p>
+
+<h3>JSONB</h3>
+<pre><code>select(T.isin).where(T.payload["coupon_rate"].as_float() &gt; 2)
+# WHERE CAST((instrument_source.payload -&gt;&gt; %(payload_1)s) AS FLOAT) &gt; %(param_1)s
+
+select(T.isin, T.payload["issuer"].astext.label("issuer")).where(T.payload["issuer"].astext == "CoA")
+# SELECT ..., instrument_source.payload -&gt;&gt; %(payload_1)s AS issuer ... WHERE (payload -&gt;&gt; ...) = ...</code></pre>
+<p><code>col["key"]</code> is <code>-&gt;</code> (JSON), <code>.astext</code> is <code>-&gt;&gt;</code> (text), <code>.as_float()</code>, <code>.as_integer()</code>, <code>.as_boolean()</code> cast. Querying JSONB is fine for exploration; if a field becomes important for filtering, promote it to a real column (with a migration) rather than indexing deep into JSON.</p>
+
+<h3>Joins, counts and raw SQL</h3>
+<pre><code>stmt = (select(T.isin, DemoPrice.price_date, DemoPrice.price)
+        .join(DemoPrice, DemoPrice.instrument_id == T.id)
+        .where(T.source == "VENDOR_A")
+        .order_by(DemoPrice.price_date))
+# SELECT ... FROM instrument_source JOIN demo_price ON demo_price.instrument_id = instrument_source.id ...
+
+conn.execute(select(func.count()).select_from(T)).scalar_one()
+
+conn.execute(text("SELECT count(*) FROM instrument_source WHERE source = :s"), {"s": "VENDOR_A"}).scalar_one()</code></pre>
+<p><code>text()</code> is for SQL the expression language can't express well. Always use <code>:name</code> parameters with it; <strong>never format values into SQL strings</strong>.</p>
+
+<h2>Database errors</h2>
+<p>Constraint violations raise <code>sqlalchemy.exc.IntegrityError</code>; the driver's error is <code>exc.orig</code>, and <code>exc.orig.sqlstate</code> says which kind. Match on the code, not the message:</p>
+<table>
+  <tr><th>SQLSTATE</th><th>Meaning</th><th>Typical mapping</th></tr>
+  <tr><td><code>23505</code></td><td>unique violation</td><td>domain "duplicate" error → 409 (this repo's <code>DuplicateInstrument</code>)</td></tr>
+  <tr><td><code>23503</code></td><td>foreign key violation</td><td>"referenced thing doesn't exist" → 404 or 422</td></tr>
+  <tr><td><code>23502</code></td><td>not-null violation</td><td>usually a bug: validation should have caught it</td></tr>
+  <tr><td><code>23514</code></td><td>check violation (verified: <code>violates check constraint "ck_demo_price_price_positive"</code>)</td><td>usually a bug, or a 422 if input can legitimately reach it</td></tr>
+</table>
+<p>When the transaction was opened with <code>engine.begin()</code>, it has already been rolled back by the time you catch the error.</p>
+
+<h2>Why not the ORM Session here?</h2>
+<p>The ORM shines when you load an object graph, change a few attributes and let the Session work out the <code>UPDATE</code>s: admin-style CRUD on rich domain objects. This project mostly moves batches of rows and runs specific queries, where Core is clearer and faster. The rule in <code>CLAUDE.md</code>: Core-style statements by default; a Session only for small single-row work, if ever.</p>
+
+<h2>Performance notes</h2>
+<ul>
+  <li><strong>Batch writes</strong>: one <code>execute(insert(T), list_of_dicts)</code> instead of a loop of single inserts. SQLAlchemy sends them efficiently in batches.</li>
+  <li><strong>Very large loads</strong> (millions of rows): PostgreSQL's <code>COPY</code>, through psycopg's <code>cursor.copy()</code>. The repository is the only file that would change.</li>
+  <li><strong>Avoid N+1</strong>: don't query inside a loop over rows; use a join or <code>.in_(ids)</code>.</li>
+  <li><strong>Check plans</strong>: <code>EXPLAIN ANALYZE &lt;query&gt;</code> in psql shows whether an index is used.</li>
+  <li><strong>Hold connections briefly</strong>: do file reading, parsing and HTTP calls before or after the transaction, not inside it.</li>
+</ul>
+
+<h2>Common mistakes</h2>
+<ul>
+  <li><strong>Formatting values into SQL</strong> (<code>text(f"... WHERE isin = '{isin}'")</code>): SQL injection. Use expressions or bound parameters.</li>
+  <li><strong>Writing with <code>connect()</code> and forgetting <code>commit()</code></strong>: the change silently disappears. Use <code>begin()</code>.</li>
+  <li><strong>Committing in the repository</strong>: breaks "one business action = one transaction" when two repository calls must succeed together.</li>
+  <li><strong>Returning a <code>Result</code> from a repository</strong> and reading it after the connection closed. Read rows inside the function (<code>.all()</code>, <code>.one_or_none()</code>).</li>
+  <li><strong>Omitting the SQL type</strong> (<code>Mapped[str]</code> alone is <code>VARCHAR</code>), <code>Float</code> for money, <code>DateTime</code> without <code>timezone=True</code>.</li>
+  <li><strong>Changing a model without a migration</strong>: the code and the database disagree. <code>alembic check</code> catches it.</li>
+</ul>
+
+<h2>Further reading</h2>
+<ul>
+  <li><a href="https://docs.sqlalchemy.org/en/20/tutorial/index.html">SQLAlchemy 2.0 Unified Tutorial</a> (Core and ORM, the best starting point)</li>
+  <li><a href="https://docs.sqlalchemy.org/en/20/orm/declarative_tables.html">Declarative table configuration</a>, <a href="https://docs.sqlalchemy.org/en/20/core/constraints.html">constraints and indexes</a>, <a href="https://docs.sqlalchemy.org/en/20/dialects/postgresql.html#insert-on-conflict-upsert">PostgreSQL ON CONFLICT</a></li>
+  <li><a href="https://www.postgresql.org/docs/16/datatype.html">PostgreSQL data types</a>, <a href="https://www.postgresql.org/docs/16/errcodes-appendix.html">error codes</a></li>
+</ul>
+
+      <footer class="pager">
+        <a href="logging.html">← Logging</a>
+        <a href="structure.html">Code structure →</a>
+      </footer>
+    </main>
+  </div>
+</body>
+</html>

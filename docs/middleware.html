@@ -1,0 +1,227 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>Middleware · postgresql_lab</title>
+  <link rel="stylesheet" href="assets/style.css">
+</head>
+<body>
+  <header class="top">
+    <a class="brand" href="index.html">postgresql_lab</a>
+    <span class="tag">project documentation · opens offline</span>
+  </header>
+  <div class="layout">
+    <nav class="side" aria-label="Pages">
+      <ol>
+      <li class="part">Start here</li>
+      <li><a href="index.html">Overview and course map</a></li>
+      <li><a href="big-picture.html">The big picture</a></li>
+      <li class="part">Foundations</li>
+      <li><a href="python.html">Python you will meet</a></li>
+      <li><a href="uvicorn.html">uvicorn and ASGI</a></li>
+      <li><a href="fastapi.html">FastAPI</a></li>
+      <li><a href="pydantic.html">Pydantic</a></li>
+      <li><a href="dependency-injection.html">Dependency injection</a></li>
+      <li><a href="middleware.html" class="current" aria-current="page">Middleware</a></li>
+      <li><a href="logging.html">Logging</a></li>
+      <li><a href="sqlalchemy.html">SQLAlchemy and models</a></li>
+      <li class="part">This codebase</li>
+      <li><a href="structure.html">Code structure</a></li>
+      <li><a href="bootstrap.html">Bootstrap and entry point</a></li>
+      <li><a href="request-lifecycle.html">Request lifecycle</a></li>
+      <li><a href="data-model.html">Data model</a></li>
+      <li><a href="api.html">API reference</a></li>
+      <li class="part">Building</li>
+      <li><a href="migrations.html">Migrations</a></li>
+      <li><a href="testing.html">Testing</a></li>
+      <li><a href="tdd.html">TDD workflow</a></li>
+      <li class="part">Reference</li>
+      <li><a href="glossary.html">Glossary</a></li>
+      </ol>
+    </nav>
+    <main>
+<h1>Middleware</h1>
+<p class="lead">Middleware is code that wraps every request: it sees the request before any route does and the response after the endpoint has finished. This repository has none of its own yet; this page explains how the stack works, how to write one properly, and when a dependency or exception handler is the better tool.</p>
+
+<div class="learn"><strong>You will learn</strong>
+<ul>
+  <li>The onion model, and the exact order of the middleware stack in FastAPI.</li>
+  <li>What a middleware sees for a normal response, an <code>HTTPException</code>, and a crash.</li>
+  <li>Three ways to write middleware, and a complete request-id and timing middleware.</li>
+  <li>The built-in middleware worth knowing, and how to choose between middleware, dependency and exception handler.</li>
+</ul></div>
+
+<h2>The onion</h2>
+<figure class="diagram">
+  <div class="canvas">
+    <svg viewBox="0 0 740 320" role="img" aria-label="Nested layers: ServerErrorMiddleware is outermost and turns unhandled exceptions into 500. Inside it, user middleware, with the last one added outermost: RequestIdMiddleware, then GZipMiddleware. Inside those, ExceptionMiddleware turns HTTPException and registered exception handlers into responses. At the core, the router calls the endpoint. The request travels inwards through every layer and the response travels back outwards.">
+      <defs>
+        <marker id="mw-arrow" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="7" markerHeight="7" orient="auto-start-reverse"><path d="M0,0 L10,5 L0,10 z" class="d-head"/></marker>
+        <marker id="mw-arrow-accent" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="7" markerHeight="7" orient="auto-start-reverse"><path d="M0,0 L10,5 L0,10 z" class="d-head accent"/></marker>
+      </defs>
+      <rect class="d-group" x="20" y="14" width="700" height="296" rx="12"/>
+      <text class="d-t" x="36" y="36"><tspan class="d-mono d-b">ServerErrorMiddleware</tspan><tspan class="d-m"> · always outermost · unhandled exception → 500</tspan></text>
+      <rect class="d-group" x="50" y="48" width="640" height="230" rx="10"/>
+      <text class="d-t" x="66" y="70"><tspan class="d-mono d-b">RequestIdMiddleware</tspan><tspan class="d-m"> · added last, so outermost of yours</tspan></text>
+      <rect class="d-group" x="80" y="82" width="580" height="164" rx="10"/>
+      <text class="d-t" x="96" y="104"><tspan class="d-mono d-b">GZipMiddleware</tspan><tspan class="d-m"> · added first</tspan></text>
+      <rect class="d-group" x="110" y="116" width="520" height="98" rx="10"/>
+      <text class="d-t" x="126" y="138"><tspan class="d-mono d-b">ExceptionMiddleware</tspan><tspan class="d-m"> · always innermost · HTTPException, handlers</tspan></text>
+      <rect class="d-accent" x="300" y="152" width="200" height="48" rx="6"/>
+      <text class="d-t d-b" x="400" y="172" text-anchor="middle">router → endpoint</text>
+      <text class="d-m" x="400" y="189" text-anchor="middle">dependencies, your code</text>
+
+      <line class="d-edge" x1="4" y1="166" x2="298" y2="166" marker-end="url(#mw-arrow)"/>
+      <text class="d-l" x="250" y="160" text-anchor="middle">request</text>
+      <line class="d-edge accent" x1="300" y1="190" x2="6" y2="190" marker-end="url(#mw-arrow-accent)"/>
+      <text class="d-l d-c-accent" x="250" y="206" text-anchor="middle">response</text>
+    </svg>
+  </div>
+  <figcaption>The request passes inwards through every layer, the response back outwards through the same layers in reverse. Each layer can act on the way in, on the way out, or both, and can answer by itself without calling the next one.</figcaption>
+</figure>
+<p>Each middleware is an ASGI app that holds the next app in the chain. When called, it can inspect or change the request, call the next app, inspect or change the response as it comes back, or answer immediately without calling the next app at all (rejecting a request with 403, for example).</p>
+<p>Typical uses are things that apply to <strong>every request, regardless of route</strong>: request ids and access logs, timing, CORS headers, compression, security headers, rejecting unknown hosts.</p>
+
+<h2>The order, exactly</h2>
+<p>Starlette builds the stack when the app starts:</p>
+<pre><code>ServerErrorMiddleware        # always outermost
+  + your middleware            # app.add_middleware(...), last added = outermost
+  + ExceptionMiddleware        # always innermost
+  → router → endpoint</code></pre>
+<p><code>app.add_middleware(X)</code> <em>inserts X at the front</em> of your list, so <strong>the last one added runs first</strong> on the request. Two <code>@app.middleware("http")</code> functions, <code>inner</code> defined first and <code>outer</code> second, record:</p>
+<pre><code>['outer in', 'inner in', 'endpoint', 'inner out', 'outer out 200']</code></pre>
+<p>Adding middleware after the app has started serving raises <code>RuntimeError</code>: register it in <code>main.py</code>, next to <code>include_router</code>.</p>
+
+<h2>What a middleware sees</h2>
+<table>
+  <tr><th>The endpoint…</th><th>Your middleware sees</th><th>Recorded</th></tr>
+  <tr><td>returns normally</td><td>a response with its status</td><td><code>['outer in', 'inner in', 'endpoint', 'inner out', 'outer out 200']</code></td></tr>
+  <tr><td>raises <code>HTTPException(404)</code></td><td>a normal 404 response: <code>ExceptionMiddleware</code>, inside yours, already converted it</td><td><code>['outer in', 'inner in', 'inner out', 'outer out 404']</code></td></tr>
+  <tr><td>raises an unexpected exception</td><td>the exception itself, coming out of <code>call_next</code>. Code after it doesn't run unless you use <code>try/finally</code>. <code>ServerErrorMiddleware</code>, outside yours, sends the 500.</td><td><code>['outer in', 'inner in']</code></td></tr>
+</table>
+<p>Consequence: a header your middleware adds to responses is <em>missing</em> from the 500 that <code>ServerErrorMiddleware</code> sends, because that response is created outside your layer. Log in a <code>finally</code> so crashes are still recorded.</p>
+
+<h2>Three ways to write one</h2>
+<table>
+  <tr><th>Style</th><th>Looks like</th><th>Use when</th></tr>
+  <tr><td><code>@app.middleware("http")</code></td><td><pre><code>@app.middleware("http")
+async def timing(request: Request, call_next):
+    start = time.perf_counter()
+    response = await call_next(request)
+    response.headers["x-ms"] = f"{(time.perf_counter() - start) * 1000:.1f}"
+    return response</code></pre></td><td>Quick experiments. Simple and readable.</td></tr>
+  <tr><td>Subclass <code>BaseHTTPMiddleware</code></td><td><code>class M(BaseHTTPMiddleware): async def dispatch(self, request, call_next): ...</code></td><td>The same thing as a reusable class with options. (The decorator above creates one of these.)</td></tr>
+  <tr><td><strong>Pure ASGI class</strong></td><td><code>__init__(self, app)</code> and <code>async def __call__(self, scope, receive, send)</code></td><td><strong>Anything that stays in production.</strong> No overhead, works with streaming responses, and context variables set in it are visible to the endpoint.</td></tr>
+</table>
+<p><code>BaseHTTPMiddleware</code> is convenient but adds overhead per request and has known limitations: changes it makes to context variables after <code>call_next</code> don't propagate, and it wraps the response body in an extra stream. The Starlette docs recommend pure ASGI middleware for anything non-trivial.</p>
+
+<h2>A complete example: request id and timing</h2>
+<p>Not in this repo yet; it would live in <code>app/core/middleware.py</code> (cross-cutting, imports nothing from features) and be registered in <code>main.py</code>. Tested against the installed versions:</p>
+<pre><code>import logging
+import time
+import uuid
+from contextvars import ContextVar
+
+from starlette.types import ASGIApp, Message, Receive, Scope, Send
+
+log = logging.getLogger("app.request")
+
+# The current request's id, readable from any code running for that request.
+request_id_var: ContextVar[str] = ContextVar("request_id", default="-")
+
+
+class RequestIdMiddleware:
+    """Pure ASGI middleware: give every request an id, echo it in a header,
+    and log one line with method, path, status and duration."""
+
+    def __init__(self, app: ASGIApp) -&gt; None:
+        self.app = app
+
+    async def __call__(self, scope: Scope, receive: Receive, send: Send) -&gt; None:
+        if scope["type"] != "http":                 # lifespan, websockets: pass through
+            await self.app(scope, receive, send)
+            return
+
+        headers = dict(scope["headers"])
+        request_id = headers.get(b"x-request-id", b"").decode() or uuid.uuid4().hex
+        token = request_id_var.set(request_id)
+        start = time.perf_counter()
+        status = 500                                 # if the app crashes before responding
+
+        async def send_wrapper(message: Message) -&gt; None:
+            nonlocal status
+            if message["type"] == "http.response.start":
+                status = message["status"]
+                message.setdefault("headers", [])
+                message["headers"].append((b"x-request-id", request_id.encode()))
+            await send(message)
+
+        try:
+            await self.app(scope, receive, send_wrapper)
+        finally:
+            ms = (time.perf_counter() - start) * 1000
+            log.info("%s %s -&gt; %s in %.1f ms", scope["method"], scope["path"], status, ms)
+            request_id_var.reset(token)
+
+
+# app/main.py
+app.add_middleware(RequestIdMiddleware)</code></pre>
+<p>Line by line, the parts that matter:</p>
+<ul>
+  <li><strong><code>if scope["type"] != "http"</code></strong>: middleware also receives <code>lifespan</code> and <code>websocket</code> scopes. Always pass those through untouched.</li>
+  <li><strong>Headers are a list of byte pairs</strong>, lower-cased. Reuse a caller's <code>X-Request-Id</code> so one id follows a request across services; generate one otherwise.</li>
+  <li><strong><code>ContextVar</code></strong>: a variable with one value per request, even with many requests in flight. FastAPI copies the context into the worker thread, so a <code>def</code> endpoint (and anything it calls, including log calls) reads the right id with <code>request_id_var.get()</code>. The <a href="logging.html#request-id">Logging</a> page uses this to put the id on every log line.</li>
+  <li><strong>Wrapping <code>send</code></strong> is how ASGI middleware sees and edits the response: intercept <code>http.response.start</code> to read the status and add a header.</li>
+  <li><strong><code>try/finally</code></strong>: the log line is written even when the app raises (status stays 500).</li>
+</ul>
+<pre><code>GET /ok  (X-Request-Id: abc123)  -&gt; 200 {"request_id": "abc123"}   header x-request-id: abc123
+GET /ok                          -&gt; 200 {"request_id": "0942f6bc…"}  header x-request-id: 0942f6bc…
+log: INFO app.request: GET /ok -&gt; 200 in 0.6 ms
+log: INFO app.request: GET /crash -&gt; 500 in 0.4 ms</code></pre>
+
+<h2>Built-in middleware worth knowing</h2>
+<table>
+  <tr><th>Middleware</th><th>Does</th><th>Need it when</th></tr>
+  <tr><td><code>CORSMiddleware</code></td><td>Answers browser pre-flight <code>OPTIONS</code> requests and adds <code>Access-Control-Allow-*</code> headers.</td><td>A browser front-end on another origin calls this API. List exact origins; avoid <code>"*"</code> with credentials.</td></tr>
+  <tr><td><code>GZipMiddleware(minimum_size=1000)</code></td><td>Compresses responses for clients that accept gzip.</td><td>Large JSON responses, and no proxy doing it already.</td></tr>
+  <tr><td><code>TrustedHostMiddleware(allowed_hosts=[...])</code></td><td>Rejects requests with an unexpected <code>Host</code> header (400).</td><td>Exposed directly, without a proxy that already checks.</td></tr>
+  <tr><td><code>HTTPSRedirectMiddleware</code></td><td>Redirects <code>http</code> to <code>https</code>.</td><td>Rarely: usually the proxy or load balancer does it.</td></tr>
+</table>
+<pre><code>from fastapi.middleware.cors import CORSMiddleware
+app.add_middleware(CORSMiddleware, allow_origins=["https://ui.example.com"],
+                   allow_methods=["GET", "POST"], allow_headers=["*"])</code></pre>
+<p>Trusting <code>X-Forwarded-*</code> headers behind a proxy is handled by uvicorn itself (<code>--proxy-headers</code>, see <a href="uvicorn.html">uvicorn</a>).</p>
+
+<h2>Middleware, dependency or exception handler?</h2>
+<table>
+  <tr><th>You want to…</th><th>Use</th><th>Why</th></tr>
+  <tr><td>Do something for every request, including 404s and other apps' routes</td><td>Middleware</td><td>It runs before routing, so it sees everything.</td></tr>
+  <tr><td>Check authentication for some routes, or provide an object to the endpoint</td><td>Dependency</td><td>Runs only for routes that declare it, can be overridden in tests, shows in OpenAPI.</td></tr>
+  <tr><td>Turn an exception type into a response, everywhere</td><td>Exception handler</td><td>Built for exactly that; <code>ExceptionMiddleware</code> calls it.</td></tr>
+  <tr><td>Change the response of one endpoint</td><td>The endpoint itself</td><td>Keep it local and visible.</td></tr>
+</table>
+
+<h2>Best practices and mistakes</h2>
+<ul>
+  <li><strong>Keep middleware fast and generic.</strong> It runs on the event loop for every request: no database calls, no blocking I/O, no business rules.</li>
+  <li><strong>Don't read the request body in middleware</strong> unless you really must: the body is a stream, and reading it means buffering it for the endpoint.</li>
+  <li><strong>Think about order.</strong> CORS should be outside anything that can reject requests, or rejected responses arrive without CORS headers and the browser shows a misleading error. Request ids should be outermost of yours, so everything inside can log with them.</li>
+  <li><strong>Test it with <code>TestClient</code></strong>: it runs the full middleware stack. Check headers and log output (pytest's <code>caplog</code>).</li>
+  <li><strong>Don't add middleware speculatively.</strong> In this repo, add <code>app/core/middleware.py</code> the first time it is needed, with a test.</li>
+</ul>
+
+<h2>Further reading</h2>
+<ul>
+  <li><a href="https://www.starlette.io/middleware/">Starlette: middleware</a> (including "Pure ASGI Middleware")</li>
+  <li><a href="https://fastapi.tiangolo.com/tutorial/middleware/">FastAPI: middleware</a>, <a href="https://fastapi.tiangolo.com/tutorial/cors/">CORS</a></li>
+</ul>
+
+      <footer class="pager">
+        <a href="dependency-injection.html">← Dependency injection</a>
+        <a href="logging.html">Logging →</a>
+      </footer>
+    </main>
+  </div>
+</body>
+</html>

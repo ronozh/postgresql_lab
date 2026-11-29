@@ -1,0 +1,235 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>FastAPI · postgresql_lab</title>
+  <link rel="stylesheet" href="assets/style.css">
+</head>
+<body>
+  <header class="top">
+    <a class="brand" href="index.html">postgresql_lab</a>
+    <span class="tag">project documentation · opens offline</span>
+  </header>
+  <div class="layout">
+    <nav class="side" aria-label="Pages">
+      <ol>
+      <li class="part">Start here</li>
+      <li><a href="index.html">Overview and course map</a></li>
+      <li><a href="big-picture.html">The big picture</a></li>
+      <li class="part">Foundations</li>
+      <li><a href="python.html">Python you will meet</a></li>
+      <li><a href="uvicorn.html">uvicorn and ASGI</a></li>
+      <li><a href="fastapi.html" class="current" aria-current="page">FastAPI</a></li>
+      <li><a href="pydantic.html">Pydantic</a></li>
+      <li><a href="dependency-injection.html">Dependency injection</a></li>
+      <li><a href="middleware.html">Middleware</a></li>
+      <li><a href="logging.html">Logging</a></li>
+      <li><a href="sqlalchemy.html">SQLAlchemy and models</a></li>
+      <li class="part">This codebase</li>
+      <li><a href="structure.html">Code structure</a></li>
+      <li><a href="bootstrap.html">Bootstrap and entry point</a></li>
+      <li><a href="request-lifecycle.html">Request lifecycle</a></li>
+      <li><a href="data-model.html">Data model</a></li>
+      <li><a href="api.html">API reference</a></li>
+      <li class="part">Building</li>
+      <li><a href="migrations.html">Migrations</a></li>
+      <li><a href="testing.html">Testing</a></li>
+      <li><a href="tdd.html">TDD workflow</a></li>
+      <li class="part">Reference</li>
+      <li><a href="glossary.html">Glossary</a></li>
+      </ol>
+    </nav>
+    <main>
+<h1>FastAPI</h1>
+<p class="lead">FastAPI turns ordinary Python functions into HTTP endpoints. You describe what each endpoint needs with type hints; it parses, validates, injects, serialises and documents. This page covers how it does that and the features you will use every day.</p>
+
+<div class="learn"><strong>You will learn</strong>
+<ul>
+  <li>What FastAPI is made of (Starlette, Pydantic, OpenAPI) and what each part contributes.</li>
+  <li>The rule FastAPI uses to decide whether a parameter comes from the path, the query string, the body or a header.</li>
+  <li>How responses are shaped (<code>response_model</code>, status codes) and how errors become status codes.</li>
+  <li>The most used features, the best practices, and the mistakes that bite.</li>
+</ul></div>
+
+<h2>What FastAPI is made of</h2>
+<table>
+  <tr><th>Part</th><th>Gives you</th></tr>
+  <tr><td><strong>Starlette</strong></td><td>The ASGI toolkit underneath: routing, <code>Request</code>/<code>Response</code>, middleware, exception handling, <code>TestClient</code>. <code>FastAPI</code> is a subclass of <code>Starlette</code>.</td></tr>
+  <tr><td><strong>Pydantic</strong></td><td>Validation and serialisation of everything typed: bodies, query values, responses. See <a href="pydantic.html">Pydantic</a>.</td></tr>
+  <tr><td><strong>FastAPI's own layer</strong></td><td>Reading function signatures, dependency injection (<a href="dependency-injection.html">its own page</a>), and generating the OpenAPI schema behind <code>/docs</code>.</td></tr>
+</table>
+<p>The examples on this page are tested against the installed versions (FastAPI 0.115, Starlette 0.46, Pydantic 2). Outputs are real.</p>
+
+<h2>The app and routers</h2>
+<pre><code># app/instrument/router.py
+router = APIRouter(tags=["instrument"])
+
+@router.post("/ingest", response_model=IngestResult)
+def ingest(...): ...
+
+# app/main.py
+app = FastAPI(title="postgresql_lab")
+app.include_router(instrument_router)</code></pre>
+<ul>
+  <li><strong><code>FastAPI()</code></strong> is the one application object: the ASGI callable uvicorn runs. Create exactly one, in <code>main.py</code>.</li>
+  <li><strong><code>APIRouter</code></strong> is a group of routes that can be defined in a feature module without importing the app. <code>include_router</code> copies its routes into the app. One router per feature keeps features independent.</li>
+  <li><code>APIRouter(prefix="/prices", tags=["price"])</code> puts every route under <code>/prices</code> and groups them in <code>/docs</code>. <code>dependencies=[Depends(...)]</code> on a router applies a dependency to all its routes (authentication, typically).</li>
+</ul>
+
+<h2>Path operations</h2>
+<p>A <em>path operation</em> is one method plus one path, handled by one function:</p>
+<pre><code>@router.get("/instruments/{source}/{isin}", response_model=StoredInstrument)
+def get_instrument(source: str, isin: str, service: ...) -&gt; StoredInstrument:</code></pre>
+<p>There is one decorator per method: <code>.get</code>, <code>.post</code>, <code>.put</code>, <code>.patch</code>, <code>.delete</code>. Useful decorator arguments: <code>status_code</code>, <code>response_model</code>, <code>summary</code>, <code>description</code> (or the function's docstring), <code>responses</code> (to document error codes), <code>deprecated</code>.</p>
+
+<h2>Where each parameter comes from</h2>
+<p>This is the heart of FastAPI. For each parameter of an endpoint, FastAPI applies these rules in order:</p>
+<table>
+  <tr><th>If the parameter…</th><th>it comes from</th><th>Example</th></tr>
+  <tr><td>is declared with <code>Depends(...)</code></td><td>a dependency function</td><td><code>service: Annotated[InstrumentService, Depends(get_instrument_service)]</code></td></tr>
+  <tr><td>has a special type</td><td>the framework</td><td><code>request: Request</code>, <code>response: Response</code>, <code>background: BackgroundTasks</code></td></tr>
+  <tr><td>has its name in the path template</td><td>the <strong>path</strong></td><td><code>{isin}</code> → <code>isin: str</code></td></tr>
+  <tr><td>is a Pydantic model (or uses <code>Body()</code>)</td><td>the JSON <strong>body</strong></td><td><code>req: IngestRequest</code></td></tr>
+  <tr><td>is a simple type (str, int, float, bool, date, Enum, UUID; lists with <code>Query()</code>)</td><td>the <strong>query string</strong></td><td><code>limit: int = 10</code> → <code>?limit=5</code></td></tr>
+  <tr><td>uses <code>Header()</code> or <code>Cookie()</code></td><td>a header or cookie</td><td><code>x_request_id: Annotated[str | None, Header()] = None</code></td></tr>
+</table>
+<p>A worked example using all of them:</p>
+<pre><code>class Side(str, Enum):
+    bid = "bid"
+    ask = "ask"
+
+router = APIRouter(prefix="/prices", tags=["price"])
+
+@router.get("/{isin}")
+def read_price(
+    isin: Annotated[str, Path(min_length=12, max_length=12)],     # from the path
+    side: Side = Side.bid,                                           # query: ?side=ask
+    limit: Annotated[int, Query(ge=1, le=100)] = 10,                 # query: ?limit=5
+    x_request_id: Annotated[str | None, Header()] = None,            # header X-Request-Id
+) -&gt; dict:
+    return {"isin": isin, "side": side, "limit": limit, "rid": x_request_id}</code></pre>
+<pre><code>GET /prices/AU0000ACGB01?side=ask&amp;limit=5  (X-Request-Id: abc)
+-&gt; 200 {"isin":"AU0000ACGB01","side":"ask","limit":5,"rid":"abc"}
+
+GET /prices/AU0000ACGB01?limit=500
+-&gt; 422 {"detail":[{"type":"less_than_equal","loc":["query","limit"],
+         "msg":"Input should be less than or equal to 100","input":"500","ctx":{"le":100}}]}
+
+GET /prices/AU0000ACGB01?side=mid
+-&gt; 422 {"detail":[{"type":"enum","loc":["query","side"],"msg":"Input should be 'bid' or 'ask'",...}]}</code></pre>
+<ul>
+  <li>A parameter <strong>with a default is optional</strong>; without one it is required. <code>str | None = None</code> is the optional-and-may-be-absent form.</li>
+  <li><strong>Values are converted</strong>: the query string <code>"5"</code> arrives as the int <code>5</code>; <code>"ask"</code> as <code>Side.ask</code>.</li>
+  <li><code>Header()</code> converts the parameter name: <code>x_request_id</code> reads the <code>X-Request-Id</code> header.</li>
+  <li><code>Path</code>, <code>Query</code>, <code>Header</code> and <code>Body</code> take the same constraints as Pydantic's <code>Field</code>: <code>ge</code>, <code>le</code>, <code>gt</code>, <code>lt</code>, <code>min_length</code>, <code>max_length</code>, <code>pattern</code>, plus <code>description</code> and <code>examples</code> for the docs.</li>
+</ul>
+
+<h2>Validation errors: 422</h2>
+<p>If anything fails to parse or validate, FastAPI answers <strong>422 Unprocessable Entity</strong> and <strong>your function is never called</strong>. The body lists every problem at once, each with a <code>loc</code> (where: <code>["body", "price"]</code>, <code>["query", "limit"]</code>), a machine-readable <code>type</code> and a human <code>msg</code>:</p>
+<pre><code>POST /prices/AU0000ACGB01   {"price": -1, "as_of": "yesterday"}
+-&gt; 422 {"detail":[
+     {"type":"greater_than","loc":["body","price"],"msg":"Input should be greater than 0",...},
+     {"type":"date_from_datetime_parsing","loc":["body","as_of"],"msg":"Input should be a valid date or datetime, input is too short",...}]}
+
+POST ... with the body "{bad json"
+-&gt; 422 {"detail":[{"type":"json_invalid","loc":["body",1],"msg":"JSON decode error",...}]}</code></pre>
+<p>That is why the API tests here check that a missing field gives 422 <em>and</em> that the fake service recorded no call (<code>tests/api/instrument/test_ingest_api.py</code>).</p>
+
+<h2>Responses</h2>
+<pre><code>class PriceOut(BaseModel):
+    isin: str
+    price: float
+
+@router.post("/{isin}", status_code=status.HTTP_201_CREATED, response_model=PriceOut)
+def create_price(isin: str, body: PriceIn) -&gt; dict:
+    # returns more than PriceOut declares; response_model filters it
+    return {"isin": isin, "price": body.price, "internal_note": "not sent"}</code></pre>
+<pre><code>POST /prices/AU0000ACGB01   {"price": "101.5", "as_of": "2026-11-30"}
+-&gt; 201 {"isin":"AU0000ACGB01","price":101.5}</code></pre>
+<ul>
+  <li><strong>Return plain data</strong> (a Pydantic object, a dict, a list) and FastAPI serialises it to JSON. Default status 200, or the decorator's <code>status_code</code> (201 for "created", 204 for "no content").</li>
+  <li><strong><code>response_model</code></strong> validates the return value and <strong>filters</strong> it to the declared fields: <code>internal_note</code> was dropped. That makes it a safety net against leaking internal fields. If you only annotate the return type (<code>-&gt; StoredInstrument</code>), FastAPI uses that as the response model; this codebase sets both for clarity.</li>
+  <li>If your return value <em>doesn't</em> fit the response model, that is a bug on the server side: FastAPI raises <code>ResponseValidationError</code>, which becomes a 500.</li>
+  <li>To set headers or cookies, add a <code>response: Response</code> parameter and set <code>response.headers[...]</code>; or return a <code>Response</code>/<code>JSONResponse</code> yourself, which bypasses <code>response_model</code>.</li>
+  <li><code>response_model_exclude_none=True</code> leaves out fields that are <code>None</code>.</li>
+</ul>
+
+<h2>Errors and status codes</h2>
+<p><code>HTTPException(status_code=404, detail="...")</code> stops the request and sends <code>{"detail": "..."}</code> with that status. <code>detail</code> may be any JSON-serialisable value; <code>headers=</code> adds headers.</p>
+<p>There are two ways to turn domain errors into HTTP:</p>
+<table>
+  <tr><th>Approach</th><th>Looks like</th><th>Good when</th></tr>
+  <tr><td><strong>Map in the router</strong> (this repo)</td><td><pre><code>try:
+    return service.get_instrument(source, isin)
+except InstrumentNotFound as exc:
+    raise HTTPException(404, detail=str(exc))</code></pre></td><td>Few endpoints, and each endpoint's error mapping is visible where you read it.</td></tr>
+  <tr><td><strong>Exception handler</strong> on the app</td><td><pre><code>@app.exception_handler(NotFound)
+def not_found_handler(request: Request, exc: NotFound) -&gt; JSONResponse:
+    return JSONResponse(status_code=404, content={"detail": str(exc)})</code></pre></td><td>Many endpoints share the same errors: one base class (<code>class NotFound(DomainError)</code>), one handler, no try/except in routers.</td></tr>
+</table>
+<p>Both keep HTTP out of the service. Start with the first; switch to the second when the same <code>except</code> appears in many endpoints.</p>
+<p>Status codes FastAPI produces on its own: <strong>404</strong> <code>{"detail":"Not Found"}</code> for an unknown path, <strong>405</strong> <code>Method Not Allowed</code> for a known path with the wrong method, <strong>422</strong> for validation, <strong>500</strong> for unhandled exceptions, and <strong>307</strong> redirect for a missing trailing slash (<code>GET /items</code> when the route is <code>/items/</code>).</p>
+
+<h2>OpenAPI and /docs</h2>
+<p>Every route, parameter, constraint and model is described in a generated OpenAPI schema at <code>/openapi.json</code>, rendered as Swagger UI at <code>/docs</code> and ReDoc at <code>/redoc</code>. You get it for free, and it is only as good as your types:</p>
+<ul>
+  <li>Use specific types and constraints (<code>Query(ge=1, le=100)</code>, <code>Enum</code>s) rather than <code>str</code> plus manual checks: they appear in the docs and are enforced.</li>
+  <li>Give fields <code>description=</code> and <code>examples=</code> in schemas. Docstrings on endpoints become their description.</li>
+  <li>Document error responses: <code>@router.get(..., responses={404: {"description": "No such instrument"}})</code>.</li>
+</ul>
+
+<h2>Testing</h2>
+<p><code>TestClient(app)</code> calls the app in-process, with no server or port, through the same ASGI interface uvicorn uses. Combined with <code>app.dependency_overrides</code> it tests the HTTP layer without a database. See <a href="testing.html">Testing</a> and <a href="dependency-injection.html#overrides">Dependency injection</a>.</p>
+
+<h2>The features you will use most</h2>
+<table>
+  <tr><th>Feature</th><th>Use</th></tr>
+  <tr><td><code>APIRouter(prefix, tags, dependencies)</code></td><td>One per feature; included in <code>main.py</code>.</td></tr>
+  <tr><td><code>@router.get/post/put/patch/delete</code></td><td>Declare a path operation.</td></tr>
+  <tr><td><code>Path</code>, <code>Query</code>, <code>Header</code>, <code>Body</code> with <code>Annotated</code></td><td>Constraints and docs for parameters.</td></tr>
+  <tr><td>Pydantic models as parameters / <code>response_model</code></td><td>Request bodies and response shapes.</td></tr>
+  <tr><td><code>status_code=</code></td><td>201 for create, 204 for delete without a body.</td></tr>
+  <tr><td><code>HTTPException</code></td><td>Stop with a status and a <code>detail</code>.</td></tr>
+  <tr><td><code>Depends</code></td><td>Services, settings, the current user, pagination parameters.</td></tr>
+  <tr><td><code>@app.exception_handler(ExcClass)</code></td><td>One place to map an exception type to a response.</td></tr>
+  <tr><td><code>BackgroundTasks</code></td><td>Small fire-and-forget work after the response is sent (in the same process; not a job queue).</td></tr>
+  <tr><td><code>TestClient</code>, <code>app.dependency_overrides</code></td><td>API tests without a server or database.</td></tr>
+  <tr><td><code>lifespan=</code></td><td>Start-up and shutdown code (see <a href="uvicorn.html">uvicorn</a>).</td></tr>
+  <tr><td><code>app.add_middleware(...)</code></td><td>Code around every request (see <a href="middleware.html">Middleware</a>).</td></tr>
+</table>
+
+<h2>Best practices</h2>
+<ul>
+  <li><strong>Thin endpoints.</strong> Parse, call one service method, map errors, return. If an endpoint has an <code>if</code> about business rules or touches SQL, move that into the service. See <a href="layers.html">Writing each layer</a>.</li>
+  <li><strong>A request schema and a response schema per endpoint</strong> (<code>IngestRequest</code>, <code>IngestResult</code>), never the table model. The API contract and the table then evolve independently.</li>
+  <li><strong>Plain <code>def</code></strong> unless everything inside is truly async (see <a href="uvicorn.html">uvicorn</a>).</li>
+  <li><strong>Let types validate.</strong> Constraints in the signature or schema, not hand-written <code>if not x: raise HTTPException(400)</code>.</li>
+  <li><strong>Resource-style paths</strong>: nouns, plural, identifiers in the path (<code>/instruments/{source}/{isin}</code>), filters and paging in the query (<code>?source=VENDOR_A&amp;limit=50</code>). Methods carry the verb.</li>
+  <li><strong>Correct status codes</strong>: 200 read/update, 201 created, 204 deleted, 400/422 bad input, 404 missing, 409 conflict with existing state, 500 bug, 503 dependency down.</li>
+</ul>
+
+<h2>Common mistakes</h2>
+<ul>
+  <li><strong>Route order.</strong> Routes are matched in the order they are added. If <code>/prices/{isin}</code> is declared before <code>/prices/count</code>, a request for <code>/prices/count</code> goes to the first with <code>isin="count"</code>. Declare fixed paths first.</li>
+  <li><strong>Testing only the status code for a 404.</strong> Unknown paths are 404 too; assert the <code>detail</code> (lesson from the <a href="tdd.html">TDD</a> example).</li>
+  <li><strong>Raising <code>HTTPException</code> in the service.</strong> Ties business code to HTTP, so a batch job can't reuse it.</li>
+  <li><strong>Returning table objects or raw rows.</strong> Leaks internal columns and couples clients to the schema. Map to a response schema.</li>
+  <li><strong>A mutable default</strong> like <code>tags: list[str] = []</code> in a function signature is shared between calls in plain Python. In Pydantic models it is copied safely; in ordinary functions use <code>None</code>.</li>
+</ul>
+
+<h2>Further reading</h2>
+<ul>
+  <li><a href="https://fastapi.tiangolo.com/tutorial/">FastAPI tutorial / user guide</a> (the best way to see every feature in order)</li>
+  <li><a href="https://fastapi.tiangolo.com/tutorial/bigger-applications/">Bigger applications: multiple files</a></li>
+  <li><a href="https://www.starlette.io/">Starlette documentation</a></li>
+</ul>
+
+      <footer class="pager">
+        <a href="uvicorn.html">← uvicorn and ASGI</a>
+        <a href="pydantic.html">Pydantic →</a>
+      </footer>
+    </main>
+  </div>
+</body>
+</html>

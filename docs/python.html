@@ -1,0 +1,162 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>Python you will meet · postgresql_lab</title>
+  <link rel="stylesheet" href="assets/style.css">
+</head>
+<body>
+  <header class="top">
+    <a class="brand" href="index.html">postgresql_lab</a>
+    <span class="tag">project documentation · opens offline</span>
+  </header>
+  <div class="layout">
+    <nav class="side" aria-label="Pages">
+      <ol>
+      <li class="part">Start here</li>
+      <li><a href="index.html">Overview and course map</a></li>
+      <li><a href="big-picture.html">The big picture</a></li>
+      <li class="part">Foundations</li>
+      <li><a href="python.html" class="current" aria-current="page">Python you will meet</a></li>
+      <li><a href="uvicorn.html">uvicorn and ASGI</a></li>
+      <li><a href="fastapi.html">FastAPI</a></li>
+      <li><a href="pydantic.html">Pydantic</a></li>
+      <li><a href="dependency-injection.html">Dependency injection</a></li>
+      <li><a href="middleware.html">Middleware</a></li>
+      <li><a href="logging.html">Logging</a></li>
+      <li><a href="sqlalchemy.html">SQLAlchemy and models</a></li>
+      <li class="part">This codebase</li>
+      <li><a href="structure.html">Code structure</a></li>
+      <li><a href="bootstrap.html">Bootstrap and entry point</a></li>
+      <li><a href="request-lifecycle.html">Request lifecycle</a></li>
+      <li><a href="data-model.html">Data model</a></li>
+      <li><a href="api.html">API reference</a></li>
+      <li class="part">Building</li>
+      <li><a href="migrations.html">Migrations</a></li>
+      <li><a href="testing.html">Testing</a></li>
+      <li><a href="tdd.html">TDD workflow</a></li>
+      <li class="part">Reference</li>
+      <li><a href="glossary.html">Glossary</a></li>
+      </ol>
+    </nav>
+    <main>
+<h1>Python you will meet</h1>
+<p class="lead">The language features this codebase leans on, each with what it does, why it is used here, and where to find it. If you already write modern Python, skim the headings and move on.</p>
+
+<div class="learn"><strong>You will learn</strong>
+<ul>
+  <li>Why type hints matter at runtime in FastAPI, Pydantic and SQLAlchemy, even though Python itself ignores them.</li>
+  <li>The three things <code>yield</code>, <code>with</code> and decorators are used for in this code.</li>
+  <li>How imports, packages and module-level code behave, which explains start-up order.</li>
+  <li>The exception patterns used for domain errors.</li>
+</ul></div>
+
+<h2>Modules, packages and imports</h2>
+<p>A <strong>module</strong> is a <code>.py</code> file; a <strong>package</strong> is a folder with an <code>__init__.py</code>. <code>import app.db.models</code> runs <code>app/__init__.py</code>, then <code>app/db/__init__.py</code>, then <code>app/db/models/__init__.py</code>, top to bottom, <strong>once per process</strong>. Python caches each module in <code>sys.modules</code>, so a second import is free and returns the same module object.</p>
+<ul>
+  <li><strong>Module-level code is start-up code.</strong> Everything not inside a function runs at import: <code>app = FastAPI(...)</code> in <code>main.py</code>, the class bodies that register tables on <code>Base.metadata</code>. That is why this project keeps import-time work tiny and connects to the database lazily (see <a href="bootstrap.html">Bootstrap</a>).</li>
+  <li><strong>Imports are absolute.</strong> <code>import logging</code> inside <code>app/core/logging.py</code> still gets the standard library, not the file itself, because Python 3 resolves names from the top of <code>sys.path</code>. We write <code>from app.core.logging import setup_logging</code> to mean ours.</li>
+  <li><strong>An <code>__init__.py</code> can re-export.</strong> <code>app/db/models/__init__.py</code> imports every model module and lists the classes in <code>__all__</code>, so callers write <code>from app.db.models import InstrumentSource</code> and never care which file it is in.</li>
+  <li><strong>Import cycles</strong> (A imports B, B imports A) fail with "partially initialized module". The one-way dependency rule in <a href="structure.html">Code structure</a> prevents them.</li>
+</ul>
+<p><code>python -m scripts.gen_erd</code> runs a module <em>as a script</em> with the project root on the path; inside, <code>if __name__ == "__main__":</code> is true only in that case, so the same file can also be imported by a test.</p>
+
+<h2>Type hints</h2>
+<pre><code>def get_instrument(conn: Connection, source: str, isin: str) -&gt; RowMapping | None: ...
+
+payload: dict[str, Any]            # a dict with str keys and values of any type
+payload_hash: str | None           # a str, or None
+rows: list[dict]</code></pre>
+<p>Python itself <strong>does not check</strong> hints at runtime; they are for readers, editors and type checkers. But three libraries in this stack <em>read</em> them while the program runs, and act on them:</p>
+<table>
+  <tr><th>Library</th><th>Reads hints on</th><th>To decide</th></tr>
+  <tr><td>FastAPI</td><td>endpoint and dependency parameters</td><td>where each value comes from (path, query, body), how to validate it, what the docs say</td></tr>
+  <tr><td>Pydantic</td><td>class attributes of a <code>BaseModel</code></td><td>what to accept, how to convert it (<code>"10"</code> → <code>10</code>), what error to give</td></tr>
+  <tr><td>SQLAlchemy</td><td><code>Mapped[...]</code> attributes of a model</td><td>nullability (<code>Mapped[str | None]</code> → NULL allowed), and a default SQL type</td></tr>
+</table>
+<p>So in this codebase a wrong hint is a wrong program, not just a wrong comment.</p>
+
+<h3>Annotated: a type plus metadata</h3>
+<pre><code>from typing import Annotated
+service: Annotated[InstrumentService, Depends(get_instrument_service)]</code></pre>
+<p><code>Annotated[T, x]</code> means "type <code>T</code>, with extra information <code>x</code> attached". Python treats it as plain <code>T</code>; FastAPI looks at <code>x</code> and sees "inject this". It is the recommended way to declare dependencies and parameter options (<code>Query(...)</code>, <code>Path(...)</code>), because the type stays a real type for your editor.</p>
+
+<h2>Decorators</h2>
+<p>A decorator is a function that receives a function and returns something in its place. <code>@d</code> above <code>def f</code> means <code>f = d(f)</code>. This codebase uses them in two ways:</p>
+<ul>
+  <li><strong>Registration</strong>: <code>@router.post("/ingest")</code> stores <code>ingest</code> in the router's route table and returns it unchanged. <code>@pytest.fixture</code> does the same for pytest.</li>
+  <li><strong>Wrapping</strong>: <code>@lru_cache</code> returns a new function that remembers results.</li>
+</ul>
+<pre><code>@lru_cache
+def get_engine() -&gt; Engine:
+    return create_engine(get_settings().database_url, pool_pre_ping=True)
+
+get_engine() is get_engine()   # True: built on the first call, then cached
+get_engine.cache_clear()       # forget it (tests do this for get_settings)</code></pre>
+<p>A zero-argument function with <code>@lru_cache</code> is the simplest <strong>lazy singleton</strong>: one shared object, created on first use rather than at import. Used here for settings and the engine.</p>
+
+<h2>Context managers: <code>with</code></h2>
+<p><code>with x as y:</code> calls setup code before the block and cleanup code after it, <em>even if the block raises</em>. It is how Python guarantees "always release this".</p>
+<pre><code>with open(file_path, encoding="utf-8") as f:   # file closed afterwards
+    ...
+
+with self._engine.begin() as conn:             # transaction
+    repository.insert_instruments(conn, rows, source)
+# no exception -&gt; COMMIT; exception -&gt; ROLLBACK, then it propagates
+# either way the connection goes back to the pool</code></pre>
+<p>The second one is the most important line in the service: the <code>with</code> block <em>is</em> the transaction boundary. You will meet it again on the <a href="sqlalchemy.html">SQLAlchemy</a> page. To write your own, decorate a generator with <code>contextlib.contextmanager</code>: code before <code>yield</code> is setup, after it is cleanup.</p>
+
+<h2>Generators and <code>yield</code></h2>
+<p>A function containing <code>yield</code> pauses at each <code>yield</code> and resumes when asked for the next value. Three uses here:</p>
+<ul>
+  <li><strong>Streaming data</strong>: <code>for line_no, line in enumerate(f, start=1)</code> in <code>reader.py</code> iterates the file lazily, one line in memory at a time, however large the file.</li>
+  <li><strong>Setup and teardown in pytest fixtures</strong>: code before <code>yield</code> prepares, the yielded value goes to the test, code after cleans up (<code>tests/api/instrument/conftest.py</code> clears <code>dependency_overrides</code> this way).</li>
+  <li><strong>Dependencies with cleanup in FastAPI</strong>: same shape, see <a href="dependency-injection.html#yield">Dependency injection</a>.</li>
+</ul>
+
+<h2>Unpacking: <code>*</code> and <code>**</code></h2>
+<pre><code>StoredInstrument(**row)                  # row = {"isin": ..., "source": ...} -&gt; keyword arguments
+{**BODY, "file_path": "/data/nope.jsonl"}   # copy a dict, override one key (tests)
+{k: v for k, v in BODY.items() if k != missing}   # dict comprehension: copy without one key</code></pre>
+
+<h2>Exceptions</h2>
+<pre><code>class InstrumentNotFound(Exception):
+    def __init__(self, source: str, isin: str):
+        super().__init__(f"Instrument not found: source={source} isin={isin}")
+        self.source = source
+        self.isin = isin</code></pre>
+<ul>
+  <li><strong>Custom exception classes</strong> name business situations. Callers catch them by type, not by parsing messages. <code>str(exc)</code> is the message passed to <code>super().__init__</code>; extra attributes carry data for callers.</li>
+  <li><strong><code>raise New(...) from exc</code></strong> keeps the original as <code>__cause__</code>: the traceback shows both ("The above exception was the direct cause of…"). Used when converting <code>IntegrityError</code> to <code>DuplicateInstrument</code>.</li>
+  <li><strong><code>raise New(...) from None</code></strong> hides the original. Used for <code>FileNotFoundError</code> → <code>InputFileNotFound</code>, where the original adds nothing.</li>
+  <li><strong>Catch narrowly.</strong> <code>except IntegrityError</code>, then check the SQLSTATE, then a bare <code>raise</code> re-raises anything that isn't a duplicate. Catching <code>Exception</code> broadly hides bugs; the only broad catch in this code is <code>/health</code>, whose job is to report "something is wrong".</li>
+</ul>
+
+<h2>dataclass, Pydantic model or dict?</h2>
+<table>
+  <tr><th>Use</th><th>When</th><th>Example here</th></tr>
+  <tr><td><code>@dataclass</code></td><td>Internal data with known fields, no validation needed, no JSON boundary.</td><td><code>ReadResult</code> in <code>reader.py</code></td></tr>
+  <tr><td>Pydantic <code>BaseModel</code></td><td>Data that crosses a boundary (HTTP, config, files) and must be validated or serialised.</td><td><code>IngestRequest</code>, <code>StoredInstrument</code>, <code>Settings</code></td></tr>
+  <tr><td><code>dict</code></td><td>Data whose shape you don't own (a vendor payload), or short-lived values for a library call.</td><td>the JSONB <code>payload</code>; the dicts passed to <code>insert()</code></td></tr>
+</table>
+
+<h2>Logging calls</h2>
+<pre><code>log = logging.getLogger(__name__)              # once per module
+log.info("Ingest started: file=%s source=%s", file_path, source)</code></pre>
+<p>Pass values as arguments rather than an f-string: the message is only formatted if the level is enabled, and log tools can group identical templates. The <a href="logging.html">Logging</a> page explains the whole system.</p>
+
+<h2>Further reading</h2>
+<ul>
+  <li><a href="https://docs.python.org/3.12/tutorial/modules.html">Python tutorial: modules and packages</a></li>
+  <li><a href="https://docs.python.org/3.12/library/typing.html#typing.Annotated">typing.Annotated</a>, <a href="https://docs.python.org/3.12/library/contextlib.html">contextlib</a>, <a href="https://docs.python.org/3.12/library/functools.html#functools.lru_cache">functools.lru_cache</a></li>
+</ul>
+
+      <footer class="pager">
+        <a href="big-picture.html">← The big picture</a>
+        <a href="uvicorn.html">uvicorn and ASGI →</a>
+      </footer>
+    </main>
+  </div>
+</body>
+</html>

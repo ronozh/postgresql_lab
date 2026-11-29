@@ -1,0 +1,218 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>Logging · postgresql_lab</title>
+  <link rel="stylesheet" href="assets/style.css">
+</head>
+<body>
+  <header class="top">
+    <a class="brand" href="index.html">postgresql_lab</a>
+    <span class="tag">project documentation · opens offline</span>
+  </header>
+  <div class="layout">
+    <nav class="side" aria-label="Pages">
+      <ol>
+      <li class="part">Start here</li>
+      <li><a href="index.html">Overview and course map</a></li>
+      <li><a href="big-picture.html">The big picture</a></li>
+      <li class="part">Foundations</li>
+      <li><a href="python.html">Python you will meet</a></li>
+      <li><a href="uvicorn.html">uvicorn and ASGI</a></li>
+      <li><a href="fastapi.html">FastAPI</a></li>
+      <li><a href="pydantic.html">Pydantic</a></li>
+      <li><a href="dependency-injection.html">Dependency injection</a></li>
+      <li><a href="middleware.html">Middleware</a></li>
+      <li><a href="logging.html" class="current" aria-current="page">Logging</a></li>
+      <li><a href="sqlalchemy.html">SQLAlchemy and models</a></li>
+      <li class="part">This codebase</li>
+      <li><a href="structure.html">Code structure</a></li>
+      <li><a href="bootstrap.html">Bootstrap and entry point</a></li>
+      <li><a href="request-lifecycle.html">Request lifecycle</a></li>
+      <li><a href="data-model.html">Data model</a></li>
+      <li><a href="api.html">API reference</a></li>
+      <li class="part">Building</li>
+      <li><a href="migrations.html">Migrations</a></li>
+      <li><a href="testing.html">Testing</a></li>
+      <li><a href="tdd.html">TDD workflow</a></li>
+      <li class="part">Reference</li>
+      <li><a href="glossary.html">Glossary</a></li>
+      </ol>
+    </nav>
+    <main>
+<h1>Logging</h1>
+<p class="lead">Logs are how you find out what a running service did. Python's <code>logging</code> module is small but easy to misconfigure; this page explains how it works, how this project configures it, why uvicorn's lines look different, and how to log well.</p>
+
+<div class="learn"><strong>You will learn</strong>
+<ul>
+  <li>The four parts of Python logging (loggers, levels, handlers, formatters) and how records travel up the logger tree.</li>
+  <li><code>setup_logging()</code> line by line, and where uvicorn, SQLAlchemy and Alembic fit in.</li>
+  <li>How to put a request id on every line, and how to give uvicorn's lines the same format.</li>
+  <li>What to log, at which level, and what never to log.</li>
+</ul></div>
+
+<h2>The four parts</h2>
+<table>
+  <tr><th>Part</th><th>What it is</th><th>In this project</th></tr>
+  <tr><td><strong>Logger</strong></td><td>A named object you call: <code>log.info(...)</code>. Names are dotted paths and form a tree: <code>app.instrument.service</code> is a child of <code>app.instrument</code>, a child of <code>app</code>, a child of the <em>root</em> logger.</td><td><code>log = logging.getLogger(__name__)</code> at the top of each module, so the name is the module path.</td></tr>
+  <tr><td><strong>Level</strong></td><td><code>DEBUG</code> &lt; <code>INFO</code> &lt; <code>WARNING</code> &lt; <code>ERROR</code> &lt; <code>CRITICAL</code>. A logger drops records below its level; a logger without one inherits its parent's.</td><td>Root level from <code>LOG_LEVEL</code> (default <code>INFO</code>).</td></tr>
+  <tr><td><strong>Handler</strong></td><td>Where records go: a stream, a file, a network service. Attached to loggers.</td><td>One <code>StreamHandler</code> on the root logger, writing to stdout.</td></tr>
+  <tr><td><strong>Formatter</strong></td><td>Turns a record into text.</td><td><code>%(asctime)s %(levelname)-7s %(name)s: %(message)s</code></td></tr>
+</table>
+<p>When you call <code>log.info(...)</code>, the record is checked against the logger's level, handed to the logger's own handlers, then <strong>propagates</strong> to the parent's handlers, and so on up to root. So the usual setup is: configure handlers <em>once, on root</em>; every module only calls <code>getLogger(__name__)</code> and inherits it.</p>
+
+<figure class="diagram">
+  <div class="canvas">
+    <svg viewBox="0 0 740 260" role="img" aria-label="The logger tree. Records from app.instrument.service propagate through app.instrument and app to the root logger, whose handler writes to stdout in our format. sqlalchemy and alembic loggers also propagate to root; sqlalchemy is WARNING unless SQL_ECHO raises sqlalchemy.engine to INFO. The uvicorn loggers have their own handlers and propagate=False, so their lines use uvicorn's format instead.">
+      <defs>
+        <marker id="lg-arrow" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="7" markerHeight="7" orient="auto-start-reverse"><path d="M0,0 L10,5 L0,10 z" class="d-head"/></marker>
+      </defs>
+      <rect class="d-accent" x="220" y="16" width="300" height="50" rx="6"/>
+      <text class="d-t d-b" x="370" y="37" text-anchor="middle">root logger · level LOG_LEVEL</text>
+      <text class="d-m" x="370" y="54" text-anchor="middle">handler: stdout, our format (setup_logging)</text>
+
+      <rect class="d-box" x="20" y="112" width="150" height="40" rx="6"/>
+      <text class="d-t d-mono d-b" x="95" y="137" text-anchor="middle">app</text>
+      <rect class="d-box" x="200" y="112" width="160" height="40" rx="6"/>
+      <text class="d-t d-mono d-b" x="280" y="131" text-anchor="middle">sqlalchemy</text>
+      <text class="d-m" x="280" y="146" text-anchor="middle">WARNING (set on import)</text>
+      <rect class="d-box" x="390" y="112" width="110" height="40" rx="6"/>
+      <text class="d-t d-mono d-b" x="445" y="137" text-anchor="middle">alembic</text>
+      <rect class="d-bad-box" x="540" y="112" width="190" height="40" rx="6"/>
+      <text class="d-t d-mono d-b" x="635" y="131" text-anchor="middle">uvicorn</text>
+      <text class="d-m" x="635" y="146" text-anchor="middle">own handler · propagate=False</text>
+
+      <rect class="d-box" x="20" y="198" width="170" height="44" rx="6"/>
+      <text class="d-t d-mono d-b" x="105" y="217" text-anchor="middle">app.instrument.</text>
+      <text class="d-t d-mono d-b" x="105" y="233" text-anchor="middle">service</text>
+      <rect class="d-box" x="210" y="198" width="160" height="44" rx="6"/>
+      <text class="d-t d-mono d-b" x="290" y="217" text-anchor="middle">sqlalchemy.engine</text>
+      <text class="d-m" x="290" y="233" text-anchor="middle">INFO if SQL_ECHO=true</text>
+      <rect class="d-bad-box" x="540" y="198" width="190" height="44" rx="6"/>
+      <text class="d-t d-mono d-b" x="635" y="217" text-anchor="middle">uvicorn.error</text>
+      <text class="d-t d-mono d-b" x="635" y="233" text-anchor="middle">uvicorn.access</text>
+
+      <line class="d-edge" x1="95" y1="112" x2="260" y2="68" marker-end="url(#lg-arrow)"/>
+      <line class="d-edge" x1="280" y1="112" x2="330" y2="68" marker-end="url(#lg-arrow)"/>
+      <line class="d-edge" x1="445" y1="112" x2="410" y2="68" marker-end="url(#lg-arrow)"/>
+      <text class="d-l" x="150" y="86" text-anchor="middle">propagate</text>
+      <line class="d-edge bad d-dash" x1="600" y1="112" x2="560" y2="88"/>
+      <text class="d-l d-c-bad" x="548" y="92" text-anchor="end">✕</text>
+      <line class="d-edge" x1="105" y1="198" x2="95" y2="154" marker-end="url(#lg-arrow)"/>
+      <text class="d-l" x="108" y="180">via app.instrument</text>
+      <line class="d-edge" x1="290" y1="198" x2="280" y2="154" marker-end="url(#lg-arrow)"/>
+      <line class="d-edge" x1="635" y1="198" x2="635" y2="154" marker-end="url(#lg-arrow)"/>
+    </svg>
+  </div>
+  <figcaption>Records travel up the tree to the root handler, which prints them in our format. uvicorn's loggers are the exception: they print with their own handler and stop there, which is why their lines look different.</figcaption>
+</figure>
+
+<h2>How this project configures it</h2>
+<pre><code>def setup_logging() -&gt; None:
+    settings = get_settings()
+
+    logging.basicConfig(
+        level=settings.log_level.upper(),
+        format="%(asctime)s %(levelname)-7s %(name)s: %(message)s",
+        stream=sys.stdout,
+        force=True,
+    )
+
+    if settings.sql_echo:
+        logging.getLogger("sqlalchemy.engine").setLevel(logging.INFO)</code></pre>
+<ul>
+  <li><strong><code>basicConfig(...)</code></strong> puts one handler with this format on the root logger and sets its level. Called once, from <code>main.py</code> (and from <code>alembic/env.py</code>, so migrations log the same way).</li>
+  <li><strong><code>level=settings.log_level.upper()</code></strong>: <code>LOG_LEVEL=debug</code> works too. Levels can be given by name.</li>
+  <li><strong><code>%(name)s</code></strong> prints the logger name, i.e. the module path: you see <em>where</em> each line came from without putting it in the message.</li>
+  <li><strong><code>stream=sys.stdout</code></strong>: containers should log to stdout/stderr and let the platform collect it (<code>docker compose logs api</code>). Never write log files inside a container.</li>
+  <li><strong><code>force=True</code></strong>: <code>basicConfig</code> normally does nothing if root already has a handler; <code>force</code> replaces them, so our configuration always wins.</li>
+  <li><strong>SQL echo</strong>: SQLAlchemy sets its <code>sqlalchemy</code> logger to WARNING when imported, so SQL is quiet. Raising <code>sqlalchemy.engine</code> to INFO makes it log every statement and its parameters, through our handler and format. This is better than <code>create_engine(echo=True)</code>, which adds a second handler and duplicates lines.</li>
+</ul>
+<p>In the code, one logger per module and lazy formatting:</p>
+<pre><code>log = logging.getLogger(__name__)
+log.info("Ingest started: file=%s source=%s", file_path, source)
+log.warning("Line %d: invalid JSON (%s), skipped", line_no, exc)
+log.error("Ingest rolled back, nothing inserted: %s", exc.orig)
+log.exception("Health check failed")        # ERROR + the current traceback</code></pre>
+
+<h2 id="uvicorn">Why uvicorn's lines look different</h2>
+<p>From <code>docker compose logs api</code> after a start:</p>
+<pre><code>api-1  | 2026-11-29 20:50:58,113 INFO    alembic.runtime.migration: Will assume transactional DDL.
+api-1  | INFO:     Started server process [1]
+api-1  | INFO:     Application startup complete.
+api-1  | INFO:     192.168.65.1:59845 - "GET /health HTTP/1.1" 200 OK</code></pre>
+<p>The first line is ours (Alembic logs through root). The rest come from uvicorn, which configures its own loggers <em>before</em> importing the app: <code>uvicorn</code> and <code>uvicorn.access</code> get their own handlers and <code>propagate=False</code>. Our <code>basicConfig(force=True)</code> only replaces <em>root's</em> handlers, so uvicorn's keep their format. Two ways to unify them (neither is in the repo yet):</p>
+<ul>
+  <li><strong>In <code>setup_logging()</code></strong>, hand uvicorn's loggers to root:
+<pre><code>for name in ("uvicorn", "uvicorn.error", "uvicorn.access"):
+    logger = logging.getLogger(name)
+    logger.handlers.clear()
+    logger.propagate = True</code></pre>
+  This works because uvicorn imports the app (and so runs <code>setup_logging()</code>) after configuring its own loggers.</li>
+  <li><strong>Or</strong> give uvicorn a logging config file with <code>--log-config</code>, describing the same format.</li>
+</ul>
+<p>Result, verified with the request-id filter below added:</p>
+<pre><code>2026-11-30 08:15:09,498 INFO    app.instrument.service [abc123]: Ingest started: file=/data/bonds.jsonl source=VENDOR_A
+2026-11-30 08:15:09,498 INFO    uvicorn.error [abc123]: Application startup complete.
+2026-11-30 08:15:09,498 INFO    uvicorn.access [abc123]: 127.0.0.1:5000 - "GET /health HTTP/1.1" 200</code></pre>
+
+<h2 id="request-id">A request id on every line</h2>
+<p>With many requests in flight, lines from different requests interleave. A request id ties them together. The <a href="middleware.html">request-id middleware</a> stores the id in a <code>ContextVar</code>; a logging <strong>filter</strong> copies it onto every record so the format can print it:</p>
+<pre><code>class RequestIdFilter(logging.Filter):
+    def filter(self, record: logging.LogRecord) -&gt; bool:
+        record.request_id = request_id_var.get()
+        return True        # never drops the record, only adds a field
+
+handler = logging.StreamHandler(sys.stdout)
+handler.addFilter(RequestIdFilter())
+logging.basicConfig(level=level, handlers=[handler], force=True,
+    format="%(asctime)s %(levelname)-7s %(name)s [%(request_id)s]: %(message)s")</code></pre>
+<p>Put the filter on the <em>handler</em>, not a logger: handler filters see records from every logger that reaches it, including SQLAlchemy and uvicorn. Outside a request the variable's default (<code>"-"</code>) is printed.</p>
+
+<h2>Choosing a level</h2>
+<table>
+  <tr><th>Level</th><th>Means</th><th>Examples here</th></tr>
+  <tr><td><code>DEBUG</code></td><td>Detail for developers chasing a problem. Off in production.</td><td>Individual parsed rows, query parameters</td></tr>
+  <tr><td><code>INFO</code></td><td>A normal business event worth knowing about.</td><td>"Ingest started", "Ingest finished: {counts}"</td></tr>
+  <tr><td><code>WARNING</code></td><td>Something unexpected that was handled; the request still succeeded.</td><td>"Line 3: invalid JSON, skipped"</td></tr>
+  <tr><td><code>ERROR</code></td><td>The operation failed.</td><td>"Ingest rolled back", "Health check failed" with traceback</td></tr>
+  <tr><td><code>CRITICAL</code></td><td>The process can't continue.</td><td>Rare in a web service.</td></tr>
+</table>
+
+<h2>Logging well</h2>
+<ul>
+  <li><strong>Log events with their identifiers</strong>, as <code>key=value</code>: <code>"Ingest started: file=%s source=%s"</code>. Someone searching for one file or source can find every line.</li>
+  <li><strong>Pass arguments, don't pre-format.</strong> <code>log.info("x=%s", x)</code>, not <code>log.info(f"x={x}")</code>: formatting is skipped when the level is off, and the template stays identical for grouping.</li>
+  <li><strong><code>log.exception</code> inside <code>except</code></strong> to include the traceback. Plain <code>log.error(str(exc))</code> loses it.</li>
+  <li><strong>Log once, where you handle it.</strong> Logging and re-raising at every layer prints the same failure three times. Here the service logs the business failure once; the router only maps it; unexpected errors are logged once by the server.</li>
+  <li><strong>Log line numbers or ids, not contents.</strong> <code>reader.py</code> logs <em>which</em> line failed, not the line itself, which could be huge or sensitive.</li>
+  <li><strong>Never log secrets or personal data.</strong> <code>DATABASE_URL</code> contains a password; tokens, headers like <code>Authorization</code>, and personal fields don't belong in logs either.</li>
+  <li><strong>One line per event.</strong> Multi-line messages break log search (tracebacks are the accepted exception).</li>
+</ul>
+
+<h2>Testing log output</h2>
+<p>pytest's built-in <code>caplog</code> fixture captures records:</p>
+<pre><code>def test_bad_line_is_logged(caplog, fixture_file):
+    with caplog.at_level(logging.WARNING, logger="app.instrument.reader"):
+        read_jsonl(fixture_file("instrument/with_bad_lines.jsonl"))
+    assert "invalid JSON" in caplog.text</code></pre>
+<p>That is also why the integration fixtures stop <code>alembic/env.py</code> from calling <code>setup_logging()</code> (<code>configure_logging = False</code>): <code>force=True</code> would remove the handlers pytest installs to capture logs.</p>
+
+<h2>Later: structured logs</h2>
+<p>Log platforms (CloudWatch, Datadog, Loki, Elastic) search JSON logs far better than text. The switch is one formatter that emits <code>{"time": ..., "level": ..., "logger": ..., "message": ..., "request_id": ...}</code> per line, configured in <code>setup_logging()</code>; call sites don't change, which is why consistent <code>key=value</code> messages and <code>extra={...}</code> fields pay off now.</p>
+
+<h2>Further reading</h2>
+<ul>
+  <li><a href="https://docs.python.org/3.12/howto/logging.html">Python logging HOWTO</a> and the <a href="https://docs.python.org/3.12/howto/logging-cookbook.html">logging cookbook</a></li>
+  <li><a href="https://www.uvicorn.org/settings/#logging">uvicorn: logging settings</a>, <a href="https://docs.sqlalchemy.org/en/20/core/engines.html#configuring-logging">SQLAlchemy: configuring logging</a></li>
+</ul>
+
+      <footer class="pager">
+        <a href="middleware.html">← Middleware</a>
+        <a href="sqlalchemy.html">SQLAlchemy and models →</a>
+      </footer>
+    </main>
+  </div>
+</body>
+</html>

@@ -1,0 +1,239 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>Dependency injection · postgresql_lab</title>
+  <link rel="stylesheet" href="assets/style.css">
+</head>
+<body>
+  <header class="top">
+    <a class="brand" href="index.html">postgresql_lab</a>
+    <span class="tag">project documentation · opens offline</span>
+  </header>
+  <div class="layout">
+    <nav class="side" aria-label="Pages">
+      <ol>
+      <li class="part">Start here</li>
+      <li><a href="index.html">Overview and course map</a></li>
+      <li><a href="big-picture.html">The big picture</a></li>
+      <li class="part">Foundations</li>
+      <li><a href="python.html">Python you will meet</a></li>
+      <li><a href="uvicorn.html">uvicorn and ASGI</a></li>
+      <li><a href="fastapi.html">FastAPI</a></li>
+      <li><a href="pydantic.html">Pydantic</a></li>
+      <li><a href="dependency-injection.html" class="current" aria-current="page">Dependency injection</a></li>
+      <li><a href="middleware.html">Middleware</a></li>
+      <li><a href="logging.html">Logging</a></li>
+      <li><a href="sqlalchemy.html">SQLAlchemy and models</a></li>
+      <li class="part">This codebase</li>
+      <li><a href="structure.html">Code structure</a></li>
+      <li><a href="bootstrap.html">Bootstrap and entry point</a></li>
+      <li><a href="request-lifecycle.html">Request lifecycle</a></li>
+      <li><a href="data-model.html">Data model</a></li>
+      <li><a href="api.html">API reference</a></li>
+      <li class="part">Building</li>
+      <li><a href="migrations.html">Migrations</a></li>
+      <li><a href="testing.html">Testing</a></li>
+      <li><a href="tdd.html">TDD workflow</a></li>
+      <li class="part">Reference</li>
+      <li><a href="glossary.html">Glossary</a></li>
+      </ol>
+    </nav>
+    <main>
+<h1>Dependency injection</h1>
+<p class="lead">An endpoint declares what it needs; FastAPI builds it and passes it in. That one mechanism gives you shared setup, cleanup, authentication, and the ability to swap real parts for fakes in tests.</p>
+
+<div class="learn"><strong>You will learn</strong>
+<ul>
+  <li>What <code>Depends</code> does, and how FastAPI resolves a graph of dependencies per request.</li>
+  <li>The four shapes of dependency: function, class, <code>yield</code> (with cleanup), and router-level.</li>
+  <li>How the tests here replace the service with a fake, and the design choice behind <code>get_instrument_service</code>.</li>
+  <li>What belongs in a dependency, and what doesn't.</li>
+</ul></div>
+
+<h2>The idea</h2>
+<p>Without injection, an endpoint builds what it needs itself:</p>
+<pre><code>@router.post("/ingest")
+def ingest(req: IngestRequest):
+    service = InstrumentService(get_engine())      # hard-wired: tests can't replace it
+    return service.ingest_file(req.file_path, req.source)</code></pre>
+<p>With injection, it only <em>declares</em> the need, and the framework provides it:</p>
+<pre><code>def get_instrument_service() -&gt; InstrumentService:
+    return InstrumentService(get_engine())
+
+@router.post("/ingest", response_model=IngestResult)
+def ingest(
+    req: IngestRequest,
+    service: Annotated[InstrumentService, Depends(get_instrument_service)],
+) -&gt; IngestResult:</code></pre>
+<p>On every request FastAPI calls <code>get_instrument_service()</code> and passes the result as <code>service</code>. The gain is not fewer lines; it is that <strong>the provider is now a named seam</strong>. A test can say "whenever something asks for <code>get_instrument_service</code>, give it this fake instead", and the endpoint code doesn't change.</p>
+
+<h2>The dependency graph, in this codebase</h2>
+<figure class="diagram">
+  <div class="canvas">
+    <svg viewBox="0 0 740 240" role="img" aria-label="ingest and get_instrument depend on get_instrument_service, which calls get_engine directly. health depends on get_engine through Depends. get_engine is cached once per process. In API tests, dependency_overrides replaces get_instrument_service with a lambda returning a FakeService.">
+      <defs>
+        <marker id="di-arrow" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="7" markerHeight="7" orient="auto-start-reverse"><path d="M0,0 L10,5 L0,10 z" class="d-head"/></marker>
+        <marker id="di-arrow-accent" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="7" markerHeight="7" orient="auto-start-reverse"><path d="M0,0 L10,5 L0,10 z" class="d-head accent"/></marker>
+      </defs>
+      <rect class="d-box" x="20" y="30" width="160" height="40" rx="6"/>
+      <text class="d-t d-mono d-b" x="100" y="55" text-anchor="middle">ingest()</text>
+      <rect class="d-box" x="20" y="90" width="160" height="40" rx="6"/>
+      <text class="d-t d-mono d-b" x="100" y="115" text-anchor="middle">get_instrument()</text>
+      <rect class="d-box" x="20" y="190" width="160" height="40" rx="6"/>
+      <text class="d-t d-mono d-b" x="100" y="215" text-anchor="middle">health()</text>
+
+      <rect class="d-box" x="270" y="58" width="210" height="44" rx="6"/>
+      <text class="d-t d-mono d-b" x="375" y="77" text-anchor="middle">get_instrument_service()</text>
+      <text class="d-m" x="375" y="93" text-anchor="middle">new InstrumentService per request</text>
+
+      <rect class="d-accent d-dash" x="270" y="150" width="210" height="44" rx="6"/>
+      <text class="d-t d-mono d-b" x="375" y="169" text-anchor="middle">lambda: fake_service</text>
+      <text class="d-m" x="375" y="185" text-anchor="middle">API tests only</text>
+
+      <rect class="d-box" x="540" y="120" width="190" height="44" rx="6"/>
+      <text class="d-t d-mono d-b" x="635" y="139" text-anchor="middle">get_engine()</text>
+      <text class="d-m" x="635" y="155" text-anchor="middle">@lru_cache: one per process</text>
+
+      <line class="d-edge" x1="180" y1="50" x2="268" y2="72" marker-end="url(#di-arrow)"/>
+      <line class="d-edge" x1="180" y1="110" x2="268" y2="90" marker-end="url(#di-arrow)"/>
+      <text class="d-l" x="224" y="44" text-anchor="middle">Depends</text>
+      <line class="d-edge" x1="480" y1="86" x2="590" y2="118" marker-end="url(#di-arrow)"/>
+      <text class="d-l" x="540" y="88" text-anchor="middle">calls directly</text>
+      <polyline class="d-edge" points="180,210 635,210 635,166" marker-end="url(#di-arrow)"/>
+      <text class="d-l" x="560" y="204" text-anchor="middle">Depends</text>
+      <line class="d-edge accent d-dash" x1="375" y1="150" x2="375" y2="104" marker-end="url(#di-arrow-accent)"/>
+      <text class="d-l d-c-accent" x="383" y="132">dependency_overrides</text>
+    </svg>
+  </div>
+  <figcaption>Arrows point from what needs something to what provides it. Tests swap the provider of the service; the endpoints never notice.</figcaption>
+</figure>
+
+<h2>How FastAPI resolves dependencies</h2>
+<p>A dependency is just a callable whose parameters are declared exactly like an endpoint's: path, query, body, headers, or <em>other dependencies</em>. So dependencies form a graph, and FastAPI resolves it on every request, leaves first. With a small graph where both <code>get_engine</code> and <code>get_service</code> need <code>get_settings</code>:</p>
+<pre><code>def get_settings(): ...
+def get_engine(settings: Annotated[dict, Depends(get_settings)]): ...
+def get_service(engine: Annotated[str, Depends(get_engine)],
+                settings: Annotated[dict, Depends(get_settings)]): ...
+
+# Calls recorded for one request:
+['settings', 'engine', 'service', 'open conn', 'endpoint', 'close conn']</code></pre>
+<ul>
+  <li><strong>Leaves first</strong>: settings, then engine, then service, then the endpoint.</li>
+  <li><strong>Cached per request</strong>: <code>get_settings</code> is needed twice but called once. Within one request, the same dependency gives the same object. (Across requests nothing is cached, unless the function caches itself, as <code>get_engine</code> does with <code>@lru_cache</code>.) <code>Depends(f, use_cache=False)</code> opts out.</li>
+  <li><strong>Plain <code>def</code> dependencies run in the thread pool</strong>, like endpoints, so they may block; keep them cheap anyway, since they run on every request.</li>
+  <li>If a dependency's own parameters fail validation, the request gets a 422, as for the endpoint.</li>
+</ul>
+
+<h2>Name the dependency once: Annotated aliases</h2>
+<p>When many endpoints need the same thing, give the annotated type a name:</p>
+<pre><code>InstrumentServiceDep = Annotated[InstrumentService, Depends(get_instrument_service)]
+
+@router.get("/instruments/{source}/{isin}")
+def get_instrument(source: str, isin: str, service: InstrumentServiceDep) -&gt; StoredInstrument: ...</code></pre>
+<p>Worth doing once a feature has three or more endpoints; with two, the explicit form is clearer.</p>
+
+<h2>Four shapes of dependency</h2>
+<h3>1. A function that returns something</h3>
+<p><code>get_instrument_service</code>, <code>get_engine</code>. The most common shape.</p>
+
+<h3>2. A class: grouped parameters</h3>
+<pre><code>class Pagination:
+    def __init__(self,
+                 limit: Annotated[int, Query(ge=1, le=100)] = 50,
+                 offset: Annotated[int, Query(ge=0)] = 0):
+        self.limit = limit
+        self.offset = offset
+
+@app.get("/page")
+def page(p: Annotated[Pagination, Depends()]):     # Depends() with no argument: use the type
+    return {"limit": p.limit, "offset": p.offset}
+
+# GET /page?limit=5 -&gt; {"limit": 5, "offset": 0}      GET /page?limit=0 -&gt; 422</code></pre>
+<p>A class is callable, so FastAPI treats its <code>__init__</code> parameters as query parameters. One definition, reused by every list endpoint.</p>
+
+<h3 id="yield">3. A generator: setup and cleanup</h3>
+<pre><code>def get_conn():
+    conn = open_something()
+    try:
+        yield conn                 # the endpoint runs here
+    except Exception:
+        ...                        # the endpoint's exception arrives here
+        raise
+    finally:
+        conn.close()               # always runs</code></pre>
+<p>Code before <code>yield</code> is setup; code after is cleanup. In the installed FastAPI (0.115) the cleanup runs after the endpoint has returned <em>and</em> its result has been serialised, but before the response is sent. If the endpoint raises, the exception is raised at the <code>yield</code>, so the dependency can see it (recorded: <code>['open conn', 'saw ValueError', 'close conn']</code>, then a 500).</p>
+<div class="note">Many FastAPI tutorials open a database session or transaction in a <code>yield</code> dependency, one per request. This project deliberately doesn't: the <strong>service</strong> owns the transaction, because "one business action = one transaction" is a business decision, and a CLI or job calling the same service has no request. Use <code>yield</code> dependencies for per-request resources that are about HTTP (a temporary file for an upload, a tracing span), not for business transactions.</div>
+
+<h3>4. Router-level or app-level: run for side effects</h3>
+<pre><code>def require_token(x_token: Annotated[str | None, Header()] = None):
+    if x_token != "secret":
+        raise HTTPException(status_code=401, detail="bad token")
+
+admin = APIRouter(prefix="/admin", dependencies=[Depends(require_token)])
+
+# GET /admin/stats -&gt; 401        with X-Token: secret -&gt; 200</code></pre>
+<p>A dependency in <code>dependencies=[...]</code> runs for every route of that router (or the whole app with <code>FastAPI(dependencies=[...])</code>); its return value is ignored. This is the usual place for authentication and authorisation. (Not in this repo yet: the example is simplified, never compare secrets like this in real code.)</p>
+
+<h2 id="overrides">Overriding dependencies in tests</h2>
+<p>From <code>tests/api/instrument/conftest.py</code>:</p>
+<pre><code>@pytest.fixture
+def client(fake_service):
+    app.dependency_overrides[get_instrument_service] = lambda: fake_service
+    yield TestClient(app)
+    app.dependency_overrides.clear()</code></pre>
+<ul>
+  <li><code>app.dependency_overrides</code> is a dict: <strong>key</strong> = the original dependency function (the same object used in <code>Depends(...)</code>), <strong>value</strong> = what to call instead.</li>
+  <li>It works anywhere in the graph: overriding a leaf (<code>get_engine</code>) changes everything built from it via <code>Depends</code>.</li>
+  <li>The <code>app</code> object is shared across tests, so always clear the overrides afterwards; the <code>yield</code> fixture does it even if the test fails.</li>
+</ul>
+
+<h3>A design choice to notice</h3>
+<p><code>get_instrument_service</code> calls <code>get_engine()</code> <em>directly</em>, not through <code>Depends</code>. So overriding <code>get_engine</code> would change <code>/health</code> but not the service. That is fine here because tests override the service itself, which is the seam they need. If you later want to swap only the engine for every feature (to point everything at a test database in API tests, say), chain it:</p>
+<pre><code>def get_instrument_service(engine: Annotated[Engine, Depends(get_engine)]) -&gt; InstrumentService:
+    return InstrumentService(engine)</code></pre>
+
+<h2>What belongs in a dependency</h2>
+<table>
+  <tr><th>Good fit</th><th>Poor fit</th></tr>
+  <tr><td>
+    <ul>
+      <li>Building a service with its collaborators</li>
+      <li>Settings, the engine, HTTP clients (cached)</li>
+      <li>Authentication and the current user</li>
+      <li>Shared query parameters (pagination, filters)</li>
+      <li>Per-request HTTP resources with cleanup</li>
+    </ul>
+  </td><td>
+    <ul>
+      <li>Business rules (belong in the service)</li>
+      <li>SQL (belongs in the repository)</li>
+      <li>Business transactions (the service decides)</li>
+      <li>Expensive work per request (cache it, or do it once at start-up)</li>
+      <li><code>Depends</code> inside services: DI is the HTTP layer's tool. Services get collaborators through their constructor (<code>InstrumentService(engine)</code>), so they work without FastAPI.</li>
+    </ul>
+  </td></tr>
+</table>
+
+<h2>Common mistakes</h2>
+<ul>
+  <li><strong>Calling the provider instead of declaring it</strong>: <code>service = get_instrument_service()</code> inside the endpoint works, but overrides no longer apply.</li>
+  <li><strong>Writing <code>Depends(get_service())</code></strong> with parentheses: that passes the <em>result</em>, not the function. It must be <code>Depends(get_service)</code>.</li>
+  <li><strong>Forgetting to clear overrides</strong>: later tests silently use the fake.</li>
+  <li><strong>Mutable state in a cached dependency</strong>: an <code>@lru_cache</code> object is shared by all threads; it must be thread-safe (an engine is; a plain list you append to is not).</li>
+</ul>
+
+<h2>Further reading</h2>
+<ul>
+  <li><a href="https://fastapi.tiangolo.com/tutorial/dependencies/">FastAPI: dependencies</a>, <a href="https://fastapi.tiangolo.com/tutorial/dependencies/dependencies-with-yield/">dependencies with yield</a>, <a href="https://fastapi.tiangolo.com/advanced/testing-dependencies/">testing dependencies with overrides</a></li>
+</ul>
+
+      <footer class="pager">
+        <a href="pydantic.html">← Pydantic</a>
+        <a href="middleware.html">Middleware →</a>
+      </footer>
+    </main>
+  </div>
+</body>
+</html>

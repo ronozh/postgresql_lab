@@ -1,0 +1,248 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>uvicorn and ASGI · postgresql_lab</title>
+  <link rel="stylesheet" href="assets/style.css">
+</head>
+<body>
+  <header class="top">
+    <a class="brand" href="index.html">postgresql_lab</a>
+    <span class="tag">project documentation · opens offline</span>
+  </header>
+  <div class="layout">
+    <nav class="side" aria-label="Pages">
+      <ol>
+      <li class="part">Start here</li>
+      <li><a href="index.html">Overview and course map</a></li>
+      <li><a href="big-picture.html">The big picture</a></li>
+      <li class="part">Foundations</li>
+      <li><a href="python.html">Python you will meet</a></li>
+      <li><a href="uvicorn.html" class="current" aria-current="page">uvicorn and ASGI</a></li>
+      <li><a href="fastapi.html">FastAPI</a></li>
+      <li><a href="pydantic.html">Pydantic</a></li>
+      <li><a href="dependency-injection.html">Dependency injection</a></li>
+      <li><a href="middleware.html">Middleware</a></li>
+      <li><a href="logging.html">Logging</a></li>
+      <li><a href="sqlalchemy.html">SQLAlchemy and models</a></li>
+      <li class="part">This codebase</li>
+      <li><a href="structure.html">Code structure</a></li>
+      <li><a href="bootstrap.html">Bootstrap and entry point</a></li>
+      <li><a href="request-lifecycle.html">Request lifecycle</a></li>
+      <li><a href="data-model.html">Data model</a></li>
+      <li><a href="api.html">API reference</a></li>
+      <li class="part">Building</li>
+      <li><a href="migrations.html">Migrations</a></li>
+      <li><a href="testing.html">Testing</a></li>
+      <li><a href="tdd.html">TDD workflow</a></li>
+      <li class="part">Reference</li>
+      <li><a href="glossary.html">Glossary</a></li>
+      </ol>
+    </nav>
+    <main>
+<h1>uvicorn and ASGI</h1>
+<p class="lead">FastAPI doesn't listen on a port. A separate program, the server, accepts connections and calls the app. Here that server is uvicorn, and the contract between them is called ASGI.</p>
+
+<div class="learn"><strong>You will learn</strong>
+<ul>
+  <li>What ASGI is, by writing a complete web app in ten lines without any framework.</li>
+  <li>What uvicorn does from start to shutdown, and how that matches the log lines you see.</li>
+  <li>The event loop and the thread pool: why <code>def</code> endpoints are safe for blocking database calls, and when <code>async def</code> pays off.</li>
+  <li>How to size and scale: threads, connection pool, workers, containers.</li>
+</ul></div>
+
+<h2>Server and application are two programs</h2>
+<p>A web <strong>server</strong> deals with the network: sockets, HTTP parsing, keep-alive, timeouts, signals. A web <strong>application</strong> deals with meaning: "<code>POST /ingest</code> with this body means insert these rows". Python separates the two with a standard interface, so any server can run any framework:</p>
+<ul>
+  <li><strong>WSGI</strong> (2003): one blocking function call per request. Flask and Django grew up on it; servers like gunicorn run it.</li>
+  <li><strong>ASGI</strong> (2018): the async successor. The app is an <code>async</code> function, so one process can hold many slow connections, websockets and streaming responses. Starlette and FastAPI are ASGI apps; uvicorn, Hypercorn and Granian are ASGI servers.</li>
+</ul>
+
+<h2>ASGI in ten lines</h2>
+<p>An ASGI application is any <code>async</code> callable taking three arguments. This is a complete, working web app:</p>
+<pre><code># hello_asgi.py
+async def app(scope, receive, send):
+    # uvicorn calls this once per request (and once for "lifespan" at start-up).
+    if scope["type"] != "http":
+        return
+    body = f"{scope['method']} {scope['path']}\n".encode()
+    await send({
+        "type": "http.response.start",
+        "status": 200,
+        "headers": [(b"content-type", b"text/plain")],
+    })
+    await send({"type": "http.response.body", "body": body})</code></pre>
+<pre><code>$ uvicorn hello_asgi:app --port 8765
+$ curl -s -X POST localhost:8765/anything
+POST /anything</code></pre>
+<table>
+  <tr><th>Argument</th><th>What it is</th></tr>
+  <tr><td><code>scope</code></td><td>A dict describing the request: <code>type</code> (<code>"http"</code>, <code>"websocket"</code> or <code>"lifespan"</code>), <code>method</code>, <code>path</code>, <code>query_string</code>, <code>headers</code> (a list of byte pairs), <code>client</code>, <code>server</code>.</td></tr>
+  <tr><td><code>receive</code></td><td>An awaitable that returns the next incoming event, e.g. <code>{"type": "http.request", "body": b"...", "more_body": False}</code>. The body can arrive in chunks.</td></tr>
+  <tr><td><code>send</code></td><td>An awaitable that sends an outgoing event: first <code>http.response.start</code> (status and headers), then one or more <code>http.response.body</code>.</td></tr>
+</table>
+<div class="note"><code>app = FastAPI()</code> in <code>app/main.py</code> is exactly such a callable: <code>FastAPI</code> has an <code>async def __call__(self, scope, receive, send)</code>. Everything FastAPI does (routing, validation, JSON) is built on top of these three arguments. When you meet <code>Request</code>, <code>Response</code> or middleware, they are convenient wrappers around <code>scope</code>, <code>receive</code> and <code>send</code>.</div>
+
+<h2>What uvicorn does, start to finish</h2>
+<p>The container runs <code>exec uvicorn app.main:app --host 0.0.0.0 --port 8000</code>. <code>app.main:app</code> is an <em>import string</em>: module <code>app.main</code>, attribute <code>app</code>. Then:</p>
+<ol>
+  <li><strong>Configure its own logging</strong> (the <code>uvicorn</code>, <code>uvicorn.error</code> and <code>uvicorn.access</code> loggers, each with its own handler). This happens before your code is imported; see <a href="logging.html#uvicorn">Logging</a>.</li>
+  <li><strong>Import the app.</strong> <code>app/main.py</code> runs top to bottom: <code>setup_logging()</code>, <code>FastAPI(...)</code>, <code>include_router</code>. A failure here (a missing <code>DATABASE_URL</code>) stops the server before it listens. Log: <code>Started server process [1]</code>.</li>
+  <li><strong>Lifespan start-up.</strong> uvicorn sends the app a <code>lifespan</code> scope so it can run start-up code. Log: <code>Waiting for application startup.</code>, <code>Application startup complete.</code></li>
+  <li><strong>Bind the socket and serve.</strong> Log: <code>Uvicorn running on http://0.0.0.0:8000</code>. For each connection, a protocol object parses HTTP (with <code>h11</code> or the faster <code>httptools</code>), builds the <code>scope</code>, and starts a task on the event loop that calls the app. Each finished request writes an access-log line: <code>"GET /health HTTP/1.1" 200 OK</code>.</li>
+  <li><strong>Shut down on SIGTERM or SIGINT</strong> (what <code>docker compose stop</code> and Ctrl-C send): stop accepting connections, wait for in-flight requests to finish, send lifespan shutdown, exit. Log: <code>Shutting down</code>, <code>Finished server process</code>.</li>
+</ol>
+<p>Two details from our <code>entrypoint.sh</code> matter here. <code>--host 0.0.0.0</code> listens on all interfaces; the default <code>127.0.0.1</code> would only accept connections from inside the container, so the published port would not work. And <code>exec</code> makes uvicorn PID 1, so it receives the SIGTERM directly (Docker sends SIGKILL ten seconds later if the process is still running).</p>
+
+<h2>The event loop and the thread pool</h2>
+<figure class="diagram">
+  <div class="canvas">
+    <svg viewBox="0 0 740 290" role="img" aria-label="Inside one uvicorn process: many client connections are handled by one event loop on the main thread. For a def endpoint, the loop hands the call to a pool of 40 worker threads and awaits the result. A worker thread checks out a connection from the engine's pool of 5 plus 10 overflow connections, which talk to PostgreSQL.">
+      <defs>
+        <marker id="uv-arrow" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="7" markerHeight="7" orient="auto-start-reverse"><path d="M0,0 L10,5 L0,10 z" class="d-head"/></marker>
+      </defs>
+      <rect class="d-box" x="20" y="72" width="90" height="34" rx="6"/>
+      <text class="d-t" x="65" y="94" text-anchor="middle">client</text>
+      <rect class="d-box" x="20" y="122" width="90" height="34" rx="6"/>
+      <text class="d-t" x="65" y="144" text-anchor="middle">client</text>
+      <rect class="d-box" x="20" y="172" width="90" height="34" rx="6"/>
+      <text class="d-t" x="65" y="194" text-anchor="middle">client</text>
+
+      <rect class="d-group" x="140" y="20" width="460" height="258" rx="10"/>
+      <text class="d-t d-b" x="156" y="42">one uvicorn process</text>
+
+      <rect class="d-accent" x="160" y="62" width="170" height="150" rx="6"/>
+      <text class="d-t d-b" x="245" y="86" text-anchor="middle">event loop</text>
+      <text class="d-m" x="245" y="104" text-anchor="middle">main thread</text>
+      <text class="d-m" x="245" y="132" text-anchor="middle">parses HTTP</text>
+      <text class="d-m" x="245" y="150" text-anchor="middle">runs middleware,</text>
+      <text class="d-m" x="245" y="166" text-anchor="middle">routing, async def</text>
+      <text class="d-m" x="245" y="192" text-anchor="middle">never blocks</text>
+
+      <rect class="d-group" x="370" y="54" width="214" height="110" rx="8"/>
+      <text class="d-t d-b" x="384" y="74">thread pool · 40 threads</text>
+      <rect class="d-box" x="384" y="86" width="186" height="26" rx="5"/>
+      <text class="d-m d-mono" x="477" y="103" text-anchor="middle">def ingest(...)</text>
+      <rect class="d-box" x="384" y="120" width="186" height="26" rx="5"/>
+      <text class="d-m d-mono" x="477" y="137" text-anchor="middle">def get_instrument(...)</text>
+
+      <rect class="d-box" x="370" y="196" width="214" height="62" rx="6"/>
+      <text class="d-t d-b" x="477" y="218" text-anchor="middle">engine connection pool</text>
+      <text class="d-m" x="477" y="236" text-anchor="middle">5 kept open + up to 10 extra</text>
+      <text class="d-m" x="477" y="251" text-anchor="middle">wait up to 30 s when all busy</text>
+
+      <rect class="d-box" x="628" y="196" width="100" height="62" rx="6"/>
+      <text class="d-t d-b" x="678" y="223" text-anchor="middle">PostgreSQL</text>
+      <text class="d-m" x="678" y="240" text-anchor="middle">db container</text>
+
+      <line class="d-edge" x1="110" y1="89" x2="158" y2="100" marker-end="url(#uv-arrow)"/>
+      <line class="d-edge" x1="110" y1="139" x2="158" y2="139" marker-end="url(#uv-arrow)"/>
+      <line class="d-edge" x1="110" y1="189" x2="158" y2="178" marker-end="url(#uv-arrow)"/>
+      <line class="d-edge" x1="330" y1="99" x2="382" y2="99" marker-end="url(#uv-arrow)"/>
+      <text class="d-l" x="356" y="92" text-anchor="middle">call</text>
+      <line class="d-edge d-dash" x1="382" y1="133" x2="332" y2="133" marker-end="url(#uv-arrow)"/>
+      <text class="d-l" x="356" y="152" text-anchor="middle">result</text>
+      <line class="d-edge" x1="477" y1="146" x2="477" y2="194" marker-end="url(#uv-arrow)"/>
+      <text class="d-l" x="485" y="182">engine.begin()</text>
+      <line class="d-edge" x1="584" y1="227" x2="626" y2="227" marker-end="url(#uv-arrow)"/>
+      <text class="d-l" x="605" y="220" text-anchor="middle">SQL</text>
+    </svg>
+  </div>
+  <figcaption>The event loop does the fast, non-blocking work for every connection. Each call to a plain <code>def</code> endpoint is handed to a worker thread, which may block on the database while the loop carries on serving others.</figcaption>
+</figure>
+<p>The <strong>event loop</strong> is one thread running a scheduler. An <code>async def</code> function runs on it until it reaches an <code>await</code> on something slow (a network read); then the loop parks it and runs another task. Thousands of connections can share one thread this way, <em>as long as nothing blocks</em>. A blocking call (<code>time.sleep</code>, a synchronous database query, reading a big file) holds the only thread, and every other request in the process stops.</p>
+<p>FastAPI's answer is the <strong>thread pool</strong>. If an endpoint or dependency is a plain <code>def</code>, FastAPI runs it with <code>run_in_threadpool</code> on one of <strong>40 worker threads</strong> (AnyIO's default) and awaits the result. The loop stays free.</p>
+<p>You can measure the difference. Two endpoints that each sleep one second, called five times at once:</p>
+<pre><code>@app.get("/sync")
+def sync_endpoint():
+    time.sleep(1)          # blocks this worker thread only
+    ...
+
+@app.get("/async-bad")
+async def async_bad():
+    time.sleep(1)          # blocks the event loop: everything waits
+    ...</code></pre>
+<pre><code>/sync       5 concurrent requests took 1.0s   {"thread": "AnyIO worker thread"}
+/async-bad  5 concurrent requests took 5.0s   {"thread": "MainThread"}</code></pre>
+
+<h3>def or async def?</h3>
+<table>
+  <tr><th>Write</th><th>When</th></tr>
+  <tr><td><code>def</code></td><td>The function calls anything blocking: synchronous SQLAlchemy (this project), file I/O, <code>requests</code>, CPU work. <strong>The safe default.</strong></td></tr>
+  <tr><td><code>async def</code></td><td>Everything slow inside it is <code>await</code>ed on an async library (<code>httpx.AsyncClient</code>, SQLAlchemy's <code>AsyncEngine</code>, <code>asyncpg</code>), or it does no I/O at all. Pays off with many concurrent, mostly-waiting requests (calling slow external APIs, websockets, streaming).</td></tr>
+</table>
+<div class="warn"><strong>The one rule:</strong> never call blocking code inside <code>async def</code>. It looks fine in a test with one request and collapses under load. If you must, wrap it: <code>await run_in_threadpool(func, ...)</code> (from <code>starlette.concurrency</code>).</div>
+<p>Why this project chose <code>def</code>: one mental model (code runs top to bottom), synchronous SQLAlchemy is simpler to read and debug, and 40 concurrent requests per process is far beyond what a file-ingest API needs.</p>
+
+<h3>Capacity: three numbers</h3>
+<ul>
+  <li><strong>40</strong>: worker threads, so at most 40 <code>def</code> endpoints run at once per process. The 41st waits for a free thread.</li>
+  <li><strong>5 + 10</strong>: SQLAlchemy's default pool (<code>pool_size=5</code>, <code>max_overflow=10</code>). The 16th concurrent transaction waits up to <code>pool_timeout=30</code> seconds, then fails with <code>QueuePool limit of size 5 overflow 10 reached</code>.</li>
+  <li><strong>100</strong>: PostgreSQL's default <code>max_connections</code>, shared by every process and tool connected to it.</li>
+</ul>
+<p>So under heavy load the database pool is the first limit, by design: it protects Postgres. If you raise it, keep <em>processes × (pool_size + max_overflow)</em> below <code>max_connections</code>. Hold a connection only for the transaction (the service's <code>with</code> block), never across slow work like reading a file. The ingest service reads and parses the whole file <em>before</em> opening the transaction for exactly this reason.</p>
+
+<h2>Processes, workers and containers</h2>
+<p>Python runs only one thread of Python code at a time per process (the GIL), so one process uses about one CPU core for application code. To use more cores, run more processes:</p>
+<ul>
+  <li><code>uvicorn app.main:app --workers 4</code> starts a manager and four worker processes sharing the port. Each worker has its <strong>own</strong> event loop, thread pool and engine (with its own connection pool).</li>
+  <li>In containers the usual choice is <strong>one process per container</strong> and more containers (replicas) behind a load balancer: the orchestrator restarts and scales them, and logs stay one stream per container. That is the shape this project uses.</li>
+</ul>
+<div class="warn">Anything that must happen once (migrations) cannot run inside each worker or replica: they would race. That is why <code>alembic upgrade head</code> runs in <code>entrypoint.sh</code> <em>before</em> uvicorn starts, and why with several replicas it should become a separate job (see <a href="migrations.html">Migrations</a>).</div>
+
+<h2>Lifespan: start-up and shutdown code</h2>
+<p>For work that should run once when the server starts or stops, FastAPI takes a <em>lifespan</em> function. Not in this repo yet; here is how it would look to close the connection pool cleanly on shutdown:</p>
+<pre><code>from contextlib import asynccontextmanager
+
+@asynccontextmanager
+async def lifespan(app: FastAPI):
+    # start-up: runs before the first request is accepted
+    yield
+    # shutdown: runs after the last request has finished
+    get_engine().dispose()
+
+app = FastAPI(title="postgresql_lab", lifespan=lifespan)</code></pre>
+<p>Use it for things that need an explicit stop (pools, background consumers, HTTP clients). Keep it fast and avoid connecting to the database at start-up unless the app truly cannot serve anything without it: a lazy engine lets <code>/health</code> report the problem instead of the container crash-looping. (The older <code>@app.on_event("startup")</code> is deprecated.)</p>
+
+<h2>Options you will actually use</h2>
+<table>
+  <tr><th>Option</th><th>Default</th><th>What it is for</th></tr>
+  <tr><td><code>--host</code> / <code>--port</code></td><td><code>127.0.0.1</code> / <code>8000</code></td><td>Where to listen. Use <code>0.0.0.0</code> in a container.</td></tr>
+  <tr><td><code>--reload</code></td><td>off</td><td>Restart when a <code>.py</code> file changes. Development only; incompatible with <code>--workers</code>.</td></tr>
+  <tr><td><code>--workers N</code></td><td>1</td><td>N processes (see above).</td></tr>
+  <tr><td><code>--log-level</code></td><td><code>info</code></td><td>Level of uvicorn's own loggers. The app's level is our <code>LOG_LEVEL</code>.</td></tr>
+  <tr><td><code>--no-access-log</code></td><td>access log on</td><td>Drop the one-line-per-request log, e.g. when a proxy or middleware logs requests instead.</td></tr>
+  <tr><td><code>--log-config FILE</code></td><td>uvicorn's built-in config</td><td>Replace uvicorn's logging setup, e.g. to use the same format as the app.</td></tr>
+  <tr><td><code>--proxy-headers</code>, <code>--forwarded-allow-ips</code></td><td>on, <code>127.0.0.1</code></td><td>Behind a reverse proxy, trust <code>X-Forwarded-For</code>/<code>-Proto</code> from these IPs, so the client address and scheme are the real ones.</td></tr>
+  <tr><td><code>--timeout-keep-alive</code></td><td>5 s</td><td>How long an idle keep-alive connection stays open.</td></tr>
+  <tr><td><code>--timeout-graceful-shutdown</code></td><td>none (wait)</td><td>Cap on how long shutdown waits for in-flight requests. Set it below the orchestrator's kill timeout.</td></tr>
+  <tr><td><code>--limit-concurrency N</code></td><td>none</td><td>Answer 503 above N concurrent connections, rather than queueing without bound.</td></tr>
+  <tr><td><code>--root-path</code></td><td>none</td><td>When a proxy serves the app under a prefix (<code>/api</code>), so <code>/docs</code> links work.</td></tr>
+</table>
+<p>Running locally without Docker, against the Compose database (after publishing its port, see <a href="data-model.html">Data model</a>):</p>
+<pre><code>DATABASE_URL=postgresql+psycopg://lab:lab@localhost:5432/lab .venv/bin/uvicorn app.main:app --reload</code></pre>
+
+<h2>Common mistakes</h2>
+<ul>
+  <li><strong>Blocking inside <code>async def</code>.</strong> Fine with one user, a freeze with fifty. Use <code>def</code>.</li>
+  <li><strong>Heavy work at import time</strong> (connecting, loading big files). It slows every start, breaks tests that import the app, and runs once per worker.</li>
+  <li><strong>Per-process state treated as global.</strong> An in-memory cache or counter lives in one process; with two workers or two replicas each has its own. Shared state belongs in the database (or Redis).</li>
+  <li><strong>Long work inside a request.</strong> A request that takes minutes ties up a thread and a connection, and is killed by proxy timeouts. Move it to a job (see the growth rules in <a href="structure.html">Code structure</a>).</li>
+</ul>
+
+<h2>Further reading</h2>
+<ul>
+  <li><a href="https://asgi.readthedocs.io/en/latest/specs/main.html">ASGI specification</a></li>
+  <li><a href="https://www.uvicorn.org/settings/">uvicorn settings</a> and <a href="https://www.uvicorn.org/deployment/">deployment</a></li>
+  <li><a href="https://fastapi.tiangolo.com/async/">FastAPI: concurrency and async / await</a></li>
+</ul>
+
+      <footer class="pager">
+        <a href="python.html">← Python you will meet</a>
+        <a href="fastapi.html">FastAPI →</a>
+      </footer>
+    </main>
+  </div>
+</body>
+</html>

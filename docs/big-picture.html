@@ -1,0 +1,241 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>The big picture · postgresql_lab</title>
+  <link rel="stylesheet" href="assets/style.css">
+</head>
+<body>
+  <header class="top">
+    <a class="brand" href="index.html">postgresql_lab</a>
+    <span class="tag">project documentation · opens offline</span>
+  </header>
+  <div class="layout">
+    <nav class="side" aria-label="Pages">
+      <ol>
+      <li class="part">Start here</li>
+      <li><a href="index.html">Overview and course map</a></li>
+      <li><a href="big-picture.html" class="current" aria-current="page">The big picture</a></li>
+      <li class="part">Foundations</li>
+      <li><a href="python.html">Python you will meet</a></li>
+      <li><a href="uvicorn.html">uvicorn and ASGI</a></li>
+      <li><a href="fastapi.html">FastAPI</a></li>
+      <li><a href="pydantic.html">Pydantic</a></li>
+      <li><a href="dependency-injection.html">Dependency injection</a></li>
+      <li><a href="middleware.html">Middleware</a></li>
+      <li><a href="logging.html">Logging</a></li>
+      <li><a href="sqlalchemy.html">SQLAlchemy and models</a></li>
+      <li class="part">This codebase</li>
+      <li><a href="structure.html">Code structure</a></li>
+      <li><a href="bootstrap.html">Bootstrap and entry point</a></li>
+      <li><a href="request-lifecycle.html">Request lifecycle</a></li>
+      <li><a href="data-model.html">Data model</a></li>
+      <li><a href="api.html">API reference</a></li>
+      <li class="part">Building</li>
+      <li><a href="migrations.html">Migrations</a></li>
+      <li><a href="testing.html">Testing</a></li>
+      <li><a href="tdd.html">TDD workflow</a></li>
+      <li class="part">Reference</li>
+      <li><a href="glossary.html">Glossary</a></li>
+      </ol>
+    </nav>
+    <main>
+<h1>The big picture</h1>
+<p class="lead">One HTTP request, followed through every layer, from bytes on a socket to a row in PostgreSQL and back. Every other page in this course zooms into one of these layers.</p>
+
+<div class="learn"><strong>You will learn</strong>
+<ul>
+  <li>Which library owns each step of a request, and which steps are your code.</li>
+  <li>The one idea that makes FastAPI click: <em>the function signature is the configuration</em>.</li>
+  <li>Where code runs (event loop or worker thread), and what happens once at start-up versus on every request.</li>
+  <li>The three kinds of data objects in the code, and why they are kept apart.</li>
+</ul></div>
+
+<h2>One request, every layer</h2>
+<figure class="diagram">
+  <div class="canvas">
+    <svg viewBox="0 0 740 640" role="img" aria-label="A request goes down through uvicorn, the middleware stack, routing, validation and dependency injection, the endpoint in router.py, the service, the repository and SQLAlchemy to PostgreSQL. The response comes back up: the return value is serialised by the response model, passes back through middleware, and uvicorn writes the bytes. uvicorn, Starlette and FastAPI are the framework; router, service and repository are your code.">
+      <defs>
+        <marker id="bp-arrow" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="7" markerHeight="7" orient="auto-start-reverse"><path d="M0,0 L10,5 L0,10 z" class="d-head"/></marker>
+        <marker id="bp-arrow-accent" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="7" markerHeight="7" orient="auto-start-reverse"><path d="M0,0 L10,5 L0,10 z" class="d-head accent"/></marker>
+      </defs>
+
+      <!-- who owns each band -->
+      <rect class="d-group" x="150" y="88" width="440" height="56" rx="10"/>
+      <rect class="d-group" x="150" y="160" width="440" height="200" rx="10"/>
+      <rect class="d-group" x="150" y="376" width="440" height="184" rx="10"/>
+      <text class="d-t d-b" x="140" y="120" text-anchor="end">Server</text>
+      <text class="d-m" x="140" y="136" text-anchor="end">uvicorn</text>
+      <text class="d-t d-b" x="140" y="252" text-anchor="end">Framework</text>
+      <text class="d-m" x="140" y="268" text-anchor="end">Starlette + FastAPI</text>
+      <text class="d-t d-b d-c-accent" x="140" y="460" text-anchor="end">Your code</text>
+      <text class="d-m" x="140" y="476" text-anchor="end">app/&lt;feature&gt;/</text>
+      <text class="d-t d-b" x="140" y="600" text-anchor="end">Database</text>
+      <text class="d-m" x="140" y="616" text-anchor="end">SQLAlchemy, psycopg</text>
+
+      <!-- layers -->
+      <rect class="d-box" x="190" y="20" width="360" height="44" rx="6"/>
+      <text class="d-t d-b" x="370" y="39" text-anchor="middle">Client</text>
+      <text class="d-m" x="370" y="55" text-anchor="middle">curl, browser, another service</text>
+
+      <rect class="d-box" x="190" y="94" width="360" height="44" rx="6"/>
+      <text class="d-t d-b" x="370" y="113" text-anchor="middle">uvicorn: HTTP ⇄ ASGI</text>
+      <text class="d-m" x="370" y="129" text-anchor="middle">parses bytes into a scope dict; one event loop</text>
+
+      <rect class="d-box" x="190" y="170" width="360" height="44" rx="6"/>
+      <text class="d-t d-b" x="370" y="189" text-anchor="middle">Middleware stack</text>
+      <text class="d-m" x="370" y="205" text-anchor="middle">wraps every request: errors, CORS, timing, ids</text>
+
+      <rect class="d-box" x="190" y="238" width="360" height="44" rx="6"/>
+      <text class="d-t d-b" x="370" y="257" text-anchor="middle">Routing</text>
+      <text class="d-m" x="370" y="273" text-anchor="middle">method + path → one endpoint function</text>
+
+      <rect class="d-box" x="190" y="306" width="360" height="44" rx="6"/>
+      <text class="d-t d-b" x="370" y="325" text-anchor="middle">Validate + inject</text>
+      <text class="d-m" x="370" y="341" text-anchor="middle">Pydantic parses the body; Depends builds the service</text>
+
+      <rect class="d-accent" x="190" y="386" width="360" height="44" rx="6"/>
+      <text class="d-t d-b" x="370" y="405" text-anchor="middle">Endpoint · router.py</text>
+      <text class="d-m" x="370" y="421" text-anchor="middle">HTTP only; plain def runs in a worker thread</text>
+
+      <rect class="d-accent" x="190" y="446" width="360" height="44" rx="6"/>
+      <text class="d-t d-b" x="370" y="465" text-anchor="middle">Service · service.py</text>
+      <text class="d-m" x="370" y="481" text-anchor="middle">business flow; opens the transaction</text>
+
+      <rect class="d-accent" x="190" y="506" width="360" height="44" rx="6"/>
+      <text class="d-t d-b" x="370" y="525" text-anchor="middle">Repository · repository.py</text>
+      <text class="d-m" x="370" y="541" text-anchor="middle">SQL statements on the Connection it is given</text>
+
+      <rect class="d-box" x="190" y="580" width="360" height="44" rx="6"/>
+      <text class="d-t d-b" x="370" y="599" text-anchor="middle">Engine → pool → psycopg → PostgreSQL</text>
+      <text class="d-m" x="370" y="615" text-anchor="middle">a pooled connection, one transaction</text>
+
+      <!-- request path: down on the left -->
+      <line class="d-edge" x1="260" y1="64" x2="260" y2="92" marker-end="url(#bp-arrow)"/>
+      <line class="d-edge" x1="260" y1="138" x2="260" y2="168" marker-end="url(#bp-arrow)"/>
+      <line class="d-edge" x1="260" y1="214" x2="260" y2="236" marker-end="url(#bp-arrow)"/>
+      <line class="d-edge" x1="260" y1="282" x2="260" y2="304" marker-end="url(#bp-arrow)"/>
+      <line class="d-edge" x1="260" y1="350" x2="260" y2="384" marker-end="url(#bp-arrow)"/>
+      <line class="d-edge" x1="260" y1="430" x2="260" y2="444" marker-end="url(#bp-arrow)"/>
+      <line class="d-edge" x1="260" y1="490" x2="260" y2="504" marker-end="url(#bp-arrow)"/>
+      <line class="d-edge" x1="260" y1="550" x2="260" y2="578" marker-end="url(#bp-arrow)"/>
+      <text class="d-l" x="252" y="82" text-anchor="end">HTTP request</text>
+      <text class="d-l" x="252" y="372" text-anchor="end">kwargs</text>
+
+      <!-- response path: up on the right -->
+      <line class="d-edge accent" x1="480" y1="578" x2="480" y2="552" marker-end="url(#bp-arrow-accent)"/>
+      <line class="d-edge accent" x1="480" y1="504" x2="480" y2="492" marker-end="url(#bp-arrow-accent)"/>
+      <line class="d-edge accent" x1="480" y1="444" x2="480" y2="432" marker-end="url(#bp-arrow-accent)"/>
+      <line class="d-edge accent" x1="480" y1="384" x2="480" y2="352" marker-end="url(#bp-arrow-accent)"/>
+      <line class="d-edge accent" x1="480" y1="304" x2="480" y2="284" marker-end="url(#bp-arrow-accent)"/>
+      <line class="d-edge accent" x1="480" y1="236" x2="480" y2="216" marker-end="url(#bp-arrow-accent)"/>
+      <line class="d-edge accent" x1="480" y1="168" x2="480" y2="140" marker-end="url(#bp-arrow-accent)"/>
+      <line class="d-edge accent" x1="480" y1="92" x2="480" y2="66" marker-end="url(#bp-arrow-accent)"/>
+      <text class="d-l d-c-accent" x="488" y="568">rows</text>
+      <text class="d-l d-c-accent" x="488" y="372">return value → JSON</text>
+      <text class="d-l d-c-accent" x="488" y="82">HTTP response</text>
+
+      <!-- side notes -->
+      <text class="d-m" x="600" y="333">422 if invalid:</text>
+      <text class="d-m" x="600" y="347">your code never runs</text>
+      <text class="d-m" x="600" y="465">domain errors</text>
+      <text class="d-m" x="600" y="479">go up, router maps</text>
+      <text class="d-m" x="600" y="493">them to status codes</text>
+    </svg>
+  </div>
+  <figcaption>The request goes down the left arrows, the response comes back up the right. The framework (grey bands) does everything generic; you write only the three accented boxes, plus the schemas and tables they use.</figcaption>
+</figure>
+
+<table>
+  <tr><th>Layer</th><th>Its one job</th><th>Who provides it</th><th>Read</th></tr>
+  <tr><td>uvicorn</td><td>Accept TCP connections, parse HTTP, call the app with a standard ASGI interface, write the response bytes.</td><td>uvicorn</td><td><a href="uvicorn.html">uvicorn and ASGI</a></td></tr>
+  <tr><td>Middleware</td><td>Code that wraps <em>every</em> request: turn crashes into 500s, add headers, time requests, attach request ids.</td><td>Starlette (built-ins); you (custom)</td><td><a href="middleware.html">Middleware</a></td></tr>
+  <tr><td>Routing</td><td>Pick the one function for this method and path; 404 or 405 if none.</td><td>Starlette, configured by FastAPI decorators</td><td><a href="fastapi.html">FastAPI</a></td></tr>
+  <tr><td>Validate + inject</td><td>Turn path, query and body into typed Python arguments (or 422); call the dependency functions the endpoint asked for.</td><td>FastAPI + Pydantic</td><td><a href="pydantic.html">Pydantic</a>, <a href="dependency-injection.html">DI</a></td></tr>
+  <tr><td>Endpoint</td><td>Translate HTTP to a service call and domain errors to status codes. Nothing else.</td><td>you: <code>router.py</code></td><td><a href="layers.html">Writing each layer</a></td></tr>
+  <tr><td>Service</td><td>The business flow. Decides what happens and in which transaction.</td><td>you: <code>service.py</code></td><td><a href="layers.html">Writing each layer</a></td></tr>
+  <tr><td>Repository</td><td>Run SQL statements on the connection it is given. Never commits.</td><td>you: <code>repository.py</code></td><td><a href="sqlalchemy.html">SQLAlchemy</a></td></tr>
+  <tr><td>Database</td><td>Connection pool, driver, the database itself: constraints, transactions, storage.</td><td>SQLAlchemy, psycopg, PostgreSQL</td><td><a href="sqlalchemy.html">SQLAlchemy</a>, <a href="data-model.html">Data model</a></td></tr>
+</table>
+
+<h2>The idea that makes FastAPI click</h2>
+<p>You never call your endpoint. The framework does, and it decides <em>how</em> to call it by reading the function's signature. Look at the real endpoint:</p>
+<pre><code>@router.post("/ingest", response_model=IngestResult)
+def ingest(
+    req: IngestRequest,
+    service: Annotated[InstrumentService, Depends(get_instrument_service)],
+) -&gt; IngestResult:</code></pre>
+<p>From these few lines FastAPI derives everything:</p>
+<ul>
+  <li><code>@router.post("/ingest")</code>: register this function for <code>POST /ingest</code>.</li>
+  <li><code>req: IngestRequest</code>: <code>IngestRequest</code> is a Pydantic model, so the argument comes from the <strong>JSON body</strong>. Parse it, validate it, and answer 422 if it doesn't fit.</li>
+  <li><code>Depends(get_instrument_service)</code>: call that function first and pass its result in. This is dependency injection.</li>
+  <li><code>response_model=IngestResult</code>: whatever the function returns is checked and serialised through this model.</li>
+  <li><code>def</code> (not <code>async def</code>): run it in a worker thread, so blocking calls are safe.</li>
+  <li>And all of it is published as an OpenAPI schema, which powers <code>/docs</code>.</li>
+</ul>
+<div class="note"><strong>The function signature is the configuration.</strong> Type hints in FastAPI are not decoration: they decide where each value comes from, how it is validated, and what the documentation says. Learning FastAPI is mostly learning what each kind of parameter means. That is the <a href="fastapi.html">FastAPI</a> page.</div>
+
+<h2>Where your code runs</h2>
+<p>uvicorn runs <strong>one process</strong> with <strong>one event loop</strong> (a single thread that juggles many connections by switching between them whenever one is waiting). FastAPI then decides per function:</p>
+<table>
+  <tr><th>You write</th><th>It runs on</th><th>Safe to block (DB call, file read, <code>time.sleep</code>)?</th></tr>
+  <tr><td><code>async def</code></td><td>the event loop thread itself</td><td><strong>No.</strong> A blocking call freezes every request in the process until it returns.</td></tr>
+  <tr><td><code>def</code></td><td>a worker thread from a pool of 40</td><td>Yes. Only that thread waits.</td></tr>
+</table>
+<p>This project uses <code>def</code> everywhere, because SQLAlchemy with psycopg here is synchronous (blocking). That gives up to 40 requests running at once per process; the database pool (5 connections, plus up to 10 extra) is the next limit. <a href="uvicorn.html">uvicorn and ASGI</a> explains both, and when <code>async</code> would be worth it.</p>
+
+<h2>Once at start-up, or on every request?</h2>
+<p>A frequent source of bugs is doing per-request work once, or start-up work on every request. In this codebase:</p>
+<table>
+  <tr><th>Once per process</th><th>Every request</th></tr>
+  <tr><td>
+    <ul>
+      <li>Read settings (<code>get_settings()</code>, cached)</li>
+      <li>Configure logging (<code>setup_logging()</code>)</li>
+      <li>Create the app and register routes</li>
+      <li>Create the engine and its connection pool (on first use, then cached)</li>
+      <li>Apply migrations (<code>entrypoint.sh</code>, before the server starts)</li>
+    </ul>
+  </td><td>
+    <ul>
+      <li>Validate the body into a Pydantic object</li>
+      <li>Call the dependencies: a new <code>InstrumentService</code> (cheap: it only holds the shared engine)</li>
+      <li>Check out a pooled connection, run one transaction, give the connection back</li>
+      <li>Serialise the result</li>
+    </ul>
+  </td></tr>
+</table>
+<p>The rule: <strong>expensive, shared, thread-safe things are created once</strong> (engine, settings); <strong>anything holding per-request state is created per request</strong> (connections, transactions, the request body). See <a href="bootstrap.html">Bootstrap</a> for the start-up sequence.</p>
+
+<h2>Three kinds of data objects</h2>
+<p>Data changes shape twice on its way through. Each shape has one owner:</p>
+<table>
+  <tr><th>Kind</th><th>Example</th><th>Lives in</th><th>Describes</th></tr>
+  <tr><td>Pydantic schema</td><td><code>IngestRequest</code>, <code>StoredInstrument</code></td><td><code>app/&lt;feature&gt;/schemas.py</code></td><td>What crosses the API boundary: request bodies, responses, service results.</td></tr>
+  <tr><td>SQLAlchemy model</td><td><code>InstrumentSource</code></td><td><code>app/db/models/&lt;domain&gt;.py</code></td><td>A table: columns, types, constraints. Used to build SQL statements.</td></tr>
+  <tr><td>Row / dict</td><td><code>RowMapping</code>, the dicts passed to <code>insert</code></td><td>between repository and service</td><td>Plain data from or for the database.</td></tr>
+</table>
+<p>Why not one class for everything? Because they change for different reasons. The API contract must stay stable for clients while tables evolve; a column can be added, renamed or split without the response changing, and vice versa. Keeping them apart costs a few lines of mapping (<code>StoredInstrument(**row)</code>) and buys that freedom.</p>
+
+<h2>How errors travel</h2>
+<ol>
+  <li><strong>Invalid input</strong> never reaches your code: FastAPI answers <strong>422</strong> with the validation details.</li>
+  <li><strong>Business problems</strong> (file missing, duplicate, not found) are raised by the service as <strong>domain errors</strong> (<code>app/&lt;feature&gt;/errors.py</code>). They say what went wrong in business terms, with no HTTP in them.</li>
+  <li>The <strong>router</strong> catches them and raises <code>HTTPException</code> with the right status (404, 409). FastAPI turns that into <code>{"detail": ...}</code>.</li>
+  <li><strong>Anything unexpected</strong> (a bug, the database down) is not caught: the outermost middleware answers <strong>500</strong> and the traceback is logged.</li>
+</ol>
+<p>So each layer only handles what it understands. <a href="layers.html">Writing each layer</a> has the rules; <a href="request-lifecycle.html">Request lifecycle</a> traces the ingest request step by step.</p>
+
+<h2>Where to go next</h2>
+<p>Read the <strong>Foundations</strong> pages in order: each explains one layer of the diagram above in general terms, with this repository as the example. Then <strong>This codebase</strong> walks through every file, and <strong>Building</strong> shows how to add to it. The <a href="index.html#course">course map</a> suggests shorter paths.</p>
+
+      <footer class="pager">
+        <a href="index.html">← Overview and course map</a>
+        <a href="python.html">Python you will meet →</a>
+      </footer>
+    </main>
+  </div>
+</body>
+</html>
