@@ -5,8 +5,6 @@
   <meta name="viewport" content="width=device-width, initial-scale=1">
   <title>Migrations · postgresql_lab</title>
   <link rel="stylesheet" href="assets/style.css">
-  <script src="assets/mermaid.min.js" defer></script>
-  <script src="assets/docs.js" defer></script>
 </head>
 <body>
   <header class="top">
@@ -33,13 +31,55 @@
 <p class="lead">The schema changes only through Alembic: reviewed, versioned, reversible steps. <code>create_all</code> is never used.</p>
 
 <h2>How Alembic works</h2>
-<pre class="mermaid">
-flowchart LR
-  base(("base")) -- "upgrade" --> r1["fe2e2408e1cd<br/>create instrument_source"]
-  r1 -- "upgrade" --> r2["e30053ee8741<br/>add payload_hash<br/>(head)"]
-  r2 -. "downgrade -1" .-> r1
-  db[("alembic_version<br/>= e30053ee8741")] --- r2
-</pre>
+<figure class="diagram">
+  <div class="canvas">
+    <svg viewBox="0 0 740 228" role="img" aria-label="The migration chain: base, then fe2e2408e1cd create instrument_source, then e30053ee8741 add payload_hash, which is head. Upgrade moves right, downgrade moves left. The database's alembic_version table records e30053ee8741.">
+      <defs>
+        <marker id="mg-arrow" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="7" markerHeight="7" orient="auto-start-reverse"><path d="M0,0 L10,5 L0,10 z" class="d-head"/></marker>
+      </defs>
+
+      <!-- chain -->
+      <circle class="d-box" cx="60" cy="81" r="24"/>
+      <text class="d-t d-b" x="60" y="85" text-anchor="middle">base</text>
+
+      <rect class="d-box" x="150" y="56" width="190" height="50" rx="6"/>
+      <text class="d-t d-b d-mono" x="245" y="77" text-anchor="middle">fe2e2408e1cd</text>
+      <text class="d-m" x="245" y="93" text-anchor="middle">create instrument_source</text>
+
+      <rect class="d-accent" x="420" y="56" width="190" height="50" rx="6"/>
+      <text class="d-t d-b d-mono" x="515" y="77" text-anchor="middle">e30053ee8741</text>
+      <text class="d-m" x="515" y="93" text-anchor="middle">add payload_hash</text>
+
+      <line class="d-edge accent" x1="610" y1="81" x2="636" y2="81"/>
+      <rect class="d-accent" x="636" y="69" width="54" height="24" rx="12"/>
+      <text class="d-t d-b d-c-accent" x="663" y="85" text-anchor="middle">head</text>
+
+      <!-- upgrade (forward) and downgrade (back) -->
+      <line class="d-edge" x1="84" y1="70" x2="148" y2="70" marker-end="url(#mg-arrow)"/>
+      <text class="d-l" x="116" y="63" text-anchor="middle">upgrade</text>
+      <line class="d-edge" x1="340" y1="70" x2="418" y2="70" marker-end="url(#mg-arrow)"/>
+      <text class="d-l" x="379" y="63" text-anchor="middle">upgrade</text>
+      <line class="d-edge d-dash" x1="148" y1="92" x2="86" y2="92" marker-end="url(#mg-arrow)"/>
+      <text class="d-l" x="118" y="109" text-anchor="middle">downgrade</text>
+      <line class="d-edge d-dash" x1="418" y1="92" x2="342" y2="92" marker-end="url(#mg-arrow)"/>
+      <text class="d-l" x="380" y="109" text-anchor="middle">downgrade -1</text>
+
+      <!-- the database records where it is -->
+      <path class="d-box" d="M435 150 v52 a80 10 0 0 0 160 0 v-52"/>
+      <ellipse class="d-box" cx="515" cy="150" rx="80" ry="10"/>
+      <text class="d-t d-mono d-b" x="515" y="182" text-anchor="middle">alembic_version</text>
+      <text class="d-t d-mono" x="515" y="199" text-anchor="middle">= e30053ee8741</text>
+      <line class="d-edge d-dash" x1="515" y1="106" x2="515" y2="138" marker-end="url(#mg-arrow)"/>
+      <text class="d-l" x="523" y="127">the database is here</text>
+
+      <!-- what the commands do -->
+      <text class="d-m" x="36" y="166"><tspan class="d-mono">upgrade head</tspan>: apply every missing step, left to right.</text>
+      <text class="d-m" x="36" y="186"><tspan class="d-mono">downgrade -1</tspan>: undo the latest step.</text>
+      <text class="d-m" x="36" y="206">Each step runs in its own transaction.</text>
+    </svg>
+  </div>
+  <figcaption>Each migration names its parent (<code>down_revision</code>), forming a chain. <code>alembic_version</code> records where the database is on that chain, so Alembic always knows which steps are missing.</figcaption>
+</figure>
 <ul>
   <li><strong>models.py is the target state</strong>: how the schema should look now.</li>
   <li><strong>Each migration is one step</strong> from the previous version, with <code>upgrade()</code> and <code>downgrade()</code>. Steps are chained by revision ids: each file's <code>down_revision</code> names its parent.</li>

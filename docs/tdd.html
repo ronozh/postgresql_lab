@@ -5,8 +5,6 @@
   <meta name="viewport" content="width=device-width, initial-scale=1">
   <title>TDD workflow · postgresql_lab</title>
   <link rel="stylesheet" href="assets/style.css">
-  <script src="assets/mermaid.min.js" defer></script>
-  <script src="assets/docs.js" defer></script>
 </head>
 <body>
   <header class="top">
@@ -33,12 +31,40 @@
 <p class="lead">With an AI assistant writing much of the code, a fast, trustworthy test suite is the safety net. Every change starts with a failing test and ends with the whole suite green, so regressions are caught immediately.</p>
 
 <h2>Red → green → refactor</h2>
-<pre class="mermaid">
-flowchart LR
-  red["RED<br/>write a test for the next<br/>behaviour; watch it fail"] --> green["GREEN<br/>write the minimum code<br/>to make it pass"]
-  green --> refactor["REFACTOR<br/>tidy names and duplication;<br/>the suite stays green"]
-  refactor --> red
-</pre>
+<figure class="diagram">
+  <div class="canvas">
+    <svg viewBox="0 0 760 186" role="img" aria-label="The TDD cycle: red, write a failing test and see it fail; when it fails as expected, green, write the least code that passes; when it passes, refactor with the suite green; then the next behaviour starts again at red. Done only when the whole suite passes.">
+      <defs>
+        <marker id="td-arrow" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="7" markerHeight="7" orient="auto-start-reverse"><path d="M0,0 L10,5 L0,10 z" class="d-head"/></marker>
+      </defs>
+
+      <rect class="d-bad-box" x="20" y="30" width="180" height="70" rx="8"/>
+      <text class="d-t d-b d-c-bad" x="110" y="54" text-anchor="middle">RED</text>
+      <text class="d-m" x="110" y="73" text-anchor="middle">write a failing test</text>
+      <text class="d-m" x="110" y="89" text-anchor="middle">see it fail as expected</text>
+
+      <rect class="d-ok-box" x="290" y="30" width="180" height="70" rx="8"/>
+      <text class="d-t d-b d-c-ok" x="380" y="54" text-anchor="middle">GREEN</text>
+      <text class="d-m" x="380" y="73" text-anchor="middle">write the least code</text>
+      <text class="d-m" x="380" y="89" text-anchor="middle">that makes it pass</text>
+
+      <rect class="d-accent" x="560" y="30" width="180" height="70" rx="8"/>
+      <text class="d-t d-b d-c-accent" x="650" y="54" text-anchor="middle">REFACTOR</text>
+      <text class="d-m" x="650" y="73" text-anchor="middle">tidy names, duplication</text>
+      <text class="d-m" x="650" y="89" text-anchor="middle">the suite stays green</text>
+
+      <line class="d-edge" x1="200" y1="65" x2="288" y2="65" marker-end="url(#td-arrow)"/>
+      <text class="d-l" x="244" y="58" text-anchor="middle">it fails</text>
+      <line class="d-edge" x1="470" y1="65" x2="558" y2="65" marker-end="url(#td-arrow)"/>
+      <text class="d-l" x="514" y="58" text-anchor="middle">it passes</text>
+      <polyline class="d-edge" points="650,100 650,138 110,138 110,102" marker-end="url(#td-arrow)"/>
+      <text class="d-l" x="380" y="132" text-anchor="middle">next behaviour</text>
+
+      <text class="d-m" x="380" y="170" text-anchor="middle">Done only when the whole suite passes: <tspan class="d-mono">.venv/bin/pytest</tspan></text>
+    </svg>
+  </div>
+  <figcaption>The cycle repeats once per small behaviour. Watching the test fail first proves it can detect the missing behaviour.</figcaption>
+</figure>
 <ul>
   <li><strong>Red.</strong> Write one test for the next small behaviour, at the lowest level that can express it. Run it and <em>see it fail for the right reason</em>. A test that has never failed proves nothing.</li>
   <li><strong>Green.</strong> Write the least code that makes it pass, even if it looks naive. The next test pushes the design further.</li>

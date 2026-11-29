@@ -5,8 +5,6 @@
   <meta name="viewport" content="width=device-width, initial-scale=1">
   <title>Request lifecycle · postgresql_lab</title>
   <link rel="stylesheet" href="assets/style.css">
-  <script src="assets/mermaid.min.js" defer></script>
-  <script src="assets/docs.js" defer></script>
 </head>
 <body>
   <header class="top">
@@ -32,28 +30,82 @@
 <h1>Request lifecycle</h1>
 <p class="lead">One <code>POST /ingest</code>, traced from the socket to the response.</p>
 
-<pre class="mermaid">
-sequenceDiagram
-  participant C as Client
-  participant F as FastAPI
-  participant R as router
-  participant S as service
-  participant RP as repository
-  participant DB as Postgres
-  C->>F: POST /ingest {file_path, source}
-  F->>F: validate IngestRequest (422 if invalid)
-  F->>F: Depends(get_instrument_service)
-  F->>R: ingest() in the thread pool
-  R->>S: ingest_file(file_path, source)
-  S->>S: read_jsonl(file_path)
-  S->>DB: BEGIN
-  S->>RP: insert_instruments(conn, rows, source)
-  RP->>DB: INSERT (executemany)
-  S->>DB: COMMIT, or ROLLBACK on error
-  S-->>R: IngestResult, or a domain error
-  R-->>F: result, or HTTPException 404 / 409
-  F-->>C: JSON response
-</pre>
+<figure class="diagram">
+  <div class="canvas">
+    <svg viewBox="0 0 740 500" role="img" aria-label="Sequence for POST /ingest: FastAPI validates the body and builds the service, runs the router in a thread pool; the service reads the file, then inside one transaction passes the connection to the repository which inserts all rows, and commits or rolls back; the result or a domain error travels back and becomes the JSON response.">
+      <defs>
+        <marker id="rl-arrow" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="7" markerHeight="7" orient="auto-start-reverse"><path d="M0,0 L10,5 L0,10 z" class="d-head"/></marker>
+        <marker id="rl-arrow-accent" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="7" markerHeight="7" orient="auto-start-reverse"><path d="M0,0 L10,5 L0,10 z" class="d-head accent"/></marker>
+      </defs>
+
+      <!-- the transaction: drawn first so everything else sits on top -->
+      <rect class="d-txn" x="410" y="256" width="296" height="136" rx="6"/>
+      <text class="d-l d-c-accent d-b" x="700" y="272" text-anchor="end">one transaction · engine.begin()</text>
+
+      <!-- participants and lifelines -->
+      <line class="d-life" x1="60" y1="44" x2="60" y2="492"/>
+      <line class="d-life" x1="184" y1="44" x2="184" y2="492"/>
+      <line class="d-life" x1="308" y1="44" x2="308" y2="492"/>
+      <line class="d-life" x1="432" y1="44" x2="432" y2="492"/>
+      <line class="d-life" x1="556" y1="44" x2="556" y2="492"/>
+      <line class="d-life" x1="680" y1="44" x2="680" y2="492"/>
+      <rect class="d-box" x="8" y="12" width="104" height="32" rx="6"/>
+      <text class="d-t d-b" x="60" y="32" text-anchor="middle">Client</text>
+      <rect class="d-box" x="132" y="12" width="104" height="32" rx="6"/>
+      <text class="d-t d-b" x="184" y="32" text-anchor="middle">FastAPI</text>
+      <rect class="d-box" x="256" y="12" width="104" height="32" rx="6"/>
+      <text class="d-t d-b d-mono" x="308" y="32" text-anchor="middle">router</text>
+      <rect class="d-box" x="380" y="12" width="104" height="32" rx="6"/>
+      <text class="d-t d-b d-mono" x="432" y="32" text-anchor="middle">service</text>
+      <rect class="d-box" x="504" y="12" width="104" height="32" rx="6"/>
+      <text class="d-t d-b d-mono" x="556" y="32" text-anchor="middle">repository</text>
+      <rect class="d-box" x="628" y="12" width="104" height="32" rx="6"/>
+      <text class="d-t d-b" x="680" y="32" text-anchor="middle">Postgres</text>
+
+      <!-- request path -->
+      <line class="d-edge" x1="60" y1="74" x2="182" y2="74" marker-end="url(#rl-arrow)"/>
+      <text class="d-l" x="122" y="67" text-anchor="middle">POST /ingest</text>
+
+      <path class="d-edge" d="M184 98 h26 v16 h-24" marker-end="url(#rl-arrow)"/>
+      <text class="d-l" x="218" y="110">validate body → 422 if invalid</text>
+
+      <path class="d-edge" d="M184 132 h26 v16 h-24" marker-end="url(#rl-arrow)"/>
+      <text class="d-l" x="218" y="144">Depends() builds the service</text>
+
+      <line class="d-edge" x1="184" y1="180" x2="306" y2="180" marker-end="url(#rl-arrow)"/>
+      <text class="d-l" x="246" y="173" text-anchor="middle">ingest() in a thread</text>
+
+      <line class="d-edge" x1="308" y1="212" x2="430" y2="212" marker-end="url(#rl-arrow)"/>
+      <text class="d-l d-mono" x="370" y="205" text-anchor="middle">ingest_file()</text>
+
+      <path class="d-edge" d="M432 230 h26 v16 h-24" marker-end="url(#rl-arrow)"/>
+      <text class="d-l d-mono" x="466" y="242">read_jsonl()</text>
+
+      <line class="d-edge" x1="432" y1="296" x2="678" y2="296" marker-end="url(#rl-arrow)"/>
+      <text class="d-l" x="494" y="289" text-anchor="middle">BEGIN</text>
+
+      <line class="d-edge" x1="432" y1="324" x2="554" y2="324" marker-end="url(#rl-arrow)"/>
+      <text class="d-l" x="494" y="317" text-anchor="middle">rows + conn</text>
+
+      <line class="d-edge" x1="556" y1="352" x2="678" y2="352" marker-end="url(#rl-arrow)"/>
+      <text class="d-l" x="618" y="345" text-anchor="middle">one INSERT, many rows</text>
+
+      <line class="d-edge accent" x1="432" y1="380" x2="678" y2="380" marker-end="url(#rl-arrow-accent)"/>
+      <text class="d-l d-c-accent" x="556" y="373" text-anchor="middle">COMMIT, or ROLLBACK on any error</text>
+
+      <!-- response path -->
+      <line class="d-edge d-dash" x1="432" y1="420" x2="310" y2="420" marker-end="url(#rl-arrow)"/>
+      <text class="d-l" x="370" y="413" text-anchor="middle">result or domain error</text>
+
+      <line class="d-edge d-dash" x1="308" y1="450" x2="186" y2="450" marker-end="url(#rl-arrow)"/>
+      <text class="d-l" x="246" y="443" text-anchor="middle">result or 404 / 409</text>
+
+      <line class="d-edge d-dash" x1="184" y1="480" x2="62" y2="480" marker-end="url(#rl-arrow)"/>
+      <text class="d-l" x="122" y="473" text-anchor="middle">JSON response</text>
+    </svg>
+  </div>
+  <figcaption>Solid arrows are calls, dashed arrows are returns. Everything inside the shaded box is one transaction: either all rows are committed, or none are.</figcaption>
+</figure>
 
 <h2>Step by step</h2>
 <ol>

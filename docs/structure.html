@@ -5,8 +5,6 @@
   <meta name="viewport" content="width=device-width, initial-scale=1">
   <title>Code structure · postgresql_lab</title>
   <link rel="stylesheet" href="assets/style.css">
-  <script src="assets/mermaid.min.js" defer></script>
-  <script src="assets/docs.js" defer></script>
 </head>
 <body>
   <header class="top">
@@ -62,25 +60,86 @@
 </table>
 
 <h2>Dependency direction</h2>
-<pre class="mermaid">
-flowchart LR
-  main["app/main.py"] --> router
-  subgraph instrument["app/instrument/"]
-    router["router.py<br/>HTTP"] --> service["service.py<br/>flow + transaction"]
-    service --> repository["repository.py<br/>SQL"]
-    service --> reader["reader.py<br/>parsing"]
-    repository --> models["models.py<br/>tables"]
-  end
-  subgraph core["app/core/"]
-    db["db.py"]
-    config["config.py"]
-    logging["logging.py"]
-  end
-  router --> db
-  models --> db
-  db --> config
-  main --> logging
-</pre>
+<figure class="diagram">
+  <div class="canvas">
+    <svg viewBox="0 0 740 366" role="img" aria-label="Import direction: main.py includes the router; router calls service; service passes a connection to repository and parses with reader; repository runs statements on models; router, models and main depend on app/core, which imports nothing from features.">
+      <defs>
+        <marker id="st-arrow" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="7" markerHeight="7" orient="auto-start-reverse"><path d="M0,0 L10,5 L0,10 z" class="d-head"/></marker>
+      </defs>
+
+      <!-- groups -->
+      <rect class="d-group" x="180" y="20" width="552" height="176" rx="10"/>
+      <text class="d-t d-mono d-b" x="196" y="42">app/instrument/</text>
+      <rect class="d-group" x="10" y="236" width="722" height="120" rx="10"/>
+      <!-- title at the right: the arrows into core cross the band's left side -->
+      <text class="d-t" x="718" y="256" text-anchor="end"><tspan class="d-mono d-b">app/core/</tspan><tspan class="d-m"> · imports nothing from features</tspan></text>
+
+      <!-- row 1 -->
+      <rect class="d-box" x="20" y="60" width="110" height="44" rx="6"/>
+      <text class="d-t d-mono d-b" x="75" y="79" text-anchor="middle">main.py</text>
+      <text class="d-m" x="75" y="95" text-anchor="middle">app, /health</text>
+
+      <rect class="d-box" x="200" y="60" width="120" height="44" rx="6"/>
+      <text class="d-t d-mono d-b" x="260" y="79" text-anchor="middle">router.py</text>
+      <text class="d-m" x="260" y="95" text-anchor="middle">HTTP only</text>
+
+      <rect class="d-box" x="400" y="60" width="120" height="44" rx="6"/>
+      <text class="d-t d-mono d-b" x="460" y="79" text-anchor="middle">service.py</text>
+      <text class="d-m" x="460" y="95" text-anchor="middle">flow + transaction</text>
+
+      <rect class="d-box" x="600" y="60" width="120" height="44" rx="6"/>
+      <text class="d-t d-mono d-b" x="660" y="79" text-anchor="middle">repository.py</text>
+      <text class="d-m" x="660" y="95" text-anchor="middle">SQL only</text>
+
+      <!-- row 2 -->
+      <rect class="d-box" x="400" y="136" width="120" height="44" rx="6"/>
+      <text class="d-t d-mono d-b" x="460" y="155" text-anchor="middle">reader.py</text>
+      <text class="d-m" x="460" y="171" text-anchor="middle">parses JSONL</text>
+
+      <rect class="d-box" x="600" y="136" width="120" height="44" rx="6"/>
+      <text class="d-t d-mono d-b" x="660" y="155" text-anchor="middle">models.py</text>
+      <text class="d-m" x="660" y="171" text-anchor="middle">InstrumentSource</text>
+
+      <!-- core -->
+      <rect class="d-box" x="20" y="262" width="110" height="40" rx="6"/>
+      <text class="d-t d-mono d-b" x="75" y="279" text-anchor="middle">logging.py</text>
+      <text class="d-m" x="75" y="294" text-anchor="middle">stdout format</text>
+
+      <rect class="d-box" x="200" y="262" width="320" height="40" rx="6"/>
+      <text class="d-t d-mono d-b" x="360" y="279" text-anchor="middle">db.py</text>
+      <text class="d-m" x="360" y="294" text-anchor="middle">Base (naming convention) · get_engine()</text>
+
+      <rect class="d-box" x="600" y="262" width="120" height="40" rx="6"/>
+      <text class="d-t d-mono d-b" x="660" y="279" text-anchor="middle">config.py</text>
+      <text class="d-m" x="660" y="294" text-anchor="middle">Settings from env</text>
+
+      <!-- edges inside the feature -->
+      <line class="d-edge" x1="130" y1="82" x2="198" y2="82" marker-end="url(#st-arrow)"/>
+      <text class="d-l" x="165" y="75" text-anchor="middle">includes</text>
+      <line class="d-edge" x1="320" y1="82" x2="398" y2="82" marker-end="url(#st-arrow)"/>
+      <text class="d-l" x="360" y="75" text-anchor="middle">calls</text>
+      <line class="d-edge" x1="520" y1="82" x2="598" y2="82" marker-end="url(#st-arrow)"/>
+      <text class="d-l" x="560" y="75" text-anchor="middle">passes conn</text>
+      <line class="d-edge" x1="460" y1="104" x2="460" y2="134" marker-end="url(#st-arrow)"/>
+      <text class="d-l" x="468" y="123">parses with</text>
+      <line class="d-edge" x1="660" y1="104" x2="660" y2="134" marker-end="url(#st-arrow)"/>
+      <text class="d-l" x="652" y="123" text-anchor="end">statements on</text>
+
+      <!-- edges down into core -->
+      <line class="d-edge" x1="75" y1="104" x2="75" y2="260" marker-end="url(#st-arrow)"/>
+      <text class="d-l" x="83" y="222">setup_logging()</text>
+      <line class="d-edge" x1="260" y1="104" x2="260" y2="260" marker-end="url(#st-arrow)"/>
+      <text class="d-l" x="268" y="222">get_engine()</text>
+      <polyline class="d-edge" points="660,180 660,214 440,214 440,260" marker-end="url(#st-arrow)"/>
+      <text class="d-l" x="550" y="208" text-anchor="middle">subclasses Base</text>
+      <line class="d-edge" x1="520" y1="282" x2="598" y2="282" marker-end="url(#st-arrow)"/>
+      <text class="d-l" x="560" y="275" text-anchor="middle">reads</text>
+      <polyline class="d-edge" points="75,302 75,330 660,330 660,304" marker-end="url(#st-arrow)"/>
+      <text class="d-l" x="368" y="325" text-anchor="middle">reads</text>
+    </svg>
+  </div>
+  <figcaption>Arrows point from the importer to what it imports. Every arrow goes right or down; nothing in <code>app/core/</code> points back up into a feature.</figcaption>
+</figure>
 <p>Arrows mean "imports". Each layer knows only the layer below it:</p>
 <ul>
   <li><strong>Router</strong> knows status codes and schemas, nothing about SQL. It catches domain errors and maps them: <code>InputFileNotFound</code> → 404, <code>DuplicateInstrument</code> → 409, <code>InstrumentNotFound</code> → 404.</li>

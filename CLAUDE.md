@@ -40,3 +40,4 @@ Python 3.12, FastAPI (sync `def` endpoints), SQLAlchemy 2.0 (declarative models,
 
 ## Docs
 - Keep docs/ (hand-written HTML, opens offline) and this file in sync when structure, endpoints or workflow change.
+- Diagrams: hand-drawn inline SVG styled by docs/assets/style.css (`d-*` classes, no colours in the SVG), except the ER diagram, which is generated Mermaid. Update a diagram when what it shows changes.

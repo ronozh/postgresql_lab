@@ -5,8 +5,6 @@
   <meta name="viewport" content="width=device-width, initial-scale=1">
   <title>Bootstrap and entry point · postgresql_lab</title>
   <link rel="stylesheet" href="assets/style.css">
-  <script src="assets/mermaid.min.js" defer></script>
-  <script src="assets/docs.js" defer></script>
 </head>
 <body>
   <header class="top">
@@ -32,19 +30,72 @@
 <h1>Bootstrap and entry point</h1>
 <p class="lead">What happens between <code>docker compose up</code> and the first answered request.</p>
 
-<pre class="mermaid">
-flowchart TD
-  up["docker compose up --build"] --> db["db: postgres:16 starts"]
-  db --> hc{"healthcheck<br/>pg_isready -h 127.0.0.1"}
-  hc -- "not ready: retry every 2s" --> hc
-  hc -- healthy --> api["api container starts<br/>CMD sh scripts/entrypoint.sh"]
-  api --> mig["alembic upgrade head<br/>apply missing migrations"]
-  mig -- "fails: set -e stops here" --> stop["container exits"]
-  mig -- ok --> uv["exec uvicorn app.main:app<br/>(PID 1)"]
-  uv --> imp["import app.main<br/>settings, logging, routers"]
-  imp --> ready["listening on :8000"]
-  ready --> req["first request<br/>get_engine() creates the pool"]
-</pre>
+<figure class="diagram">
+  <div class="canvas">
+    <svg viewBox="0 0 740 300" role="img" aria-label="Startup: postgres starts and its healthcheck retries every 2 seconds; when healthy, the api container runs alembic upgrade head; on failure the container exits, on success it execs uvicorn, which imports app.main; the engine is created on the first request.">
+      <defs>
+        <marker id="bs-arrow" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="7" markerHeight="7" orient="auto-start-reverse"><path d="M0,0 L10,5 L0,10 z" class="d-head"/></marker>
+        <marker id="bs-arrow-bad" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="7" markerHeight="7" orient="auto-start-reverse"><path d="M0,0 L10,5 L0,10 z" class="d-head bad"/></marker>
+      </defs>
+
+      <!-- db container -->
+      <rect class="d-group" x="10" y="24" width="280" height="116" rx="10"/>
+      <text class="d-t d-mono d-b" x="24" y="44">db container</text>
+
+      <rect class="d-box" x="24" y="70" width="104" height="50" rx="6"/>
+      <text class="d-t d-b" x="76" y="91" text-anchor="middle">postgres:16</text>
+      <text class="d-m" x="76" y="107" text-anchor="middle">starts</text>
+
+      <rect class="d-box" x="158" y="70" width="118" height="50" rx="6"/>
+      <text class="d-t d-b" x="217" y="91" text-anchor="middle">healthcheck</text>
+      <text class="d-m d-mono" x="217" y="107" text-anchor="middle">pg_isready</text>
+
+      <line class="d-edge" x1="128" y1="95" x2="156" y2="95" marker-end="url(#bs-arrow)"/>
+      <path class="d-edge" d="M 200 70 C 200 50, 234 50, 234 68" marker-end="url(#bs-arrow)"/>
+      <text class="d-l" x="217" y="44" text-anchor="middle">retry every 2s</text>
+
+      <!-- api container -->
+      <rect class="d-group" x="320" y="24" width="410" height="266" rx="10"/>
+      <text class="d-t d-mono d-b" x="334" y="44">api container</text>
+
+      <rect class="d-accent" x="340" y="70" width="170" height="50" rx="6"/>
+      <text class="d-t d-b d-mono" x="425" y="91" text-anchor="middle">alembic upgrade head</text>
+      <text class="d-m" x="425" y="107" text-anchor="middle">entrypoint.sh, set -e</text>
+
+      <rect class="d-bad-box" x="560" y="70" width="150" height="50" rx="6"/>
+      <text class="d-t d-b d-c-bad" x="635" y="91" text-anchor="middle">container exits</text>
+      <text class="d-m" x="635" y="107" text-anchor="middle">API never starts</text>
+
+      <rect class="d-box" x="340" y="154" width="170" height="50" rx="6"/>
+      <text class="d-t d-b d-mono" x="425" y="175" text-anchor="middle">exec uvicorn</text>
+      <text class="d-m" x="425" y="191" text-anchor="middle">PID 1 · port 8000</text>
+
+      <rect class="d-box" x="560" y="154" width="150" height="50" rx="6"/>
+      <text class="d-t d-b d-mono" x="635" y="175" text-anchor="middle">import app.main</text>
+      <text class="d-m" x="635" y="191" text-anchor="middle">settings, logs, routers</text>
+
+      <rect class="d-box" x="560" y="230" width="150" height="46" rx="6"/>
+      <text class="d-t d-b" x="635" y="249" text-anchor="middle">first request</text>
+      <text class="d-m d-mono" x="635" y="265" text-anchor="middle">get_engine() → pool</text>
+
+      <text class="d-m" x="340" y="246">No connection at import time:</text>
+      <text class="d-m" x="340" y="262">the engine is built on first use.</text>
+
+      <!-- edges -->
+      <line class="d-edge" x1="276" y1="95" x2="338" y2="95" marker-end="url(#bs-arrow)"/>
+      <text class="d-l" x="307" y="88" text-anchor="middle">healthy</text>
+      <line class="d-edge bad d-dash" x1="510" y1="95" x2="558" y2="95" marker-end="url(#bs-arrow-bad)"/>
+      <text class="d-l" x="534" y="88" text-anchor="middle">fails</text>
+      <line class="d-edge" x1="425" y1="120" x2="425" y2="152" marker-end="url(#bs-arrow)"/>
+      <text class="d-l" x="433" y="140">ok, or already at head</text>
+      <line class="d-edge" x1="510" y1="179" x2="558" y2="179" marker-end="url(#bs-arrow)"/>
+      <text class="d-l" x="534" y="172" text-anchor="middle">imports</text>
+      <line class="d-edge" x1="635" y1="204" x2="635" y2="228" marker-end="url(#bs-arrow)"/>
+      <text class="d-l" x="627" y="220" text-anchor="end">later</text>
+    </svg>
+  </div>
+  <figcaption>The API container waits for a healthy database, migrates, and only then starts uvicorn. A failed migration stops the container before any request can reach a half-migrated schema.</figcaption>
+</figure>
 
 <h2>1. The database becomes healthy</h2>
 <p>Compose starts <code>db</code> first. Its healthcheck runs <code>pg_isready -h 127.0.0.1 -U lab -d lab</code> every 2 seconds, up to 15 times. The <code>-h 127.0.0.1</code> forces a TCP check: on first boot the image runs a temporary server on the Unix socket only, for init scripts, and a socket check could say "ready" during that window.</p>

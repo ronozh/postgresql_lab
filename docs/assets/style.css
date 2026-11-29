@@ -11,6 +11,7 @@
   --code-bg: #f3f4f6;
   --ok: #1d7a46;
   --bad: #b42318;
+  --line: #7d8590;
   --mono: ui-monospace, SFMono-Regular, Menlo, Consolas, monospace;
   --sans: system-ui, -apple-system, "Segoe UI", Roboto, Helvetica, Arial, sans-serif;
 }
@@ -27,6 +28,7 @@
     --code-bg: #23272d;
     --ok: #4cc38a;
     --bad: #ff7a6e;
+    --line: #8b949e;
   }
 }
 
@@ -138,7 +140,60 @@ td code { white-space: nowrap; }
 .red { color: var(--bad); font-weight: 600; }
 .green { color: var(--ok); font-weight: 600; }
 
-/* Mermaid diagrams: the source text stays visible if the script can't run. */
+/* Hand-drawn inline SVG diagrams. Colours come from the variables above, so
+   they follow the light/dark theme; the SVG markup itself has no colours. */
+figure.diagram { margin: 1.2rem 0 1.6rem; }
+figure.diagram .canvas {
+  background: var(--surface);
+  border: 1px solid var(--border);
+  border-radius: 8px;
+  padding: 0.75rem;
+  overflow-x: auto;
+}
+figure.diagram svg {
+  display: block;
+  width: 100%;
+  height: auto;
+  min-width: 620px;
+  color: var(--text);
+  font-family: var(--sans);
+}
+figure.diagram figcaption { margin-top: 0.5rem; font-size: 0.88rem; color: var(--muted); }
+
+.d-box { fill: var(--surface); stroke: var(--line); stroke-width: 1.25; }
+.d-group { fill: none; stroke: var(--border); stroke-width: 1.25; }
+.d-accent { fill: var(--accent-soft); stroke: var(--accent); stroke-width: 1.5; }
+.d-bad-box { fill: var(--surface); stroke: var(--bad); stroke-width: 1.5; }
+.d-ok-box { fill: var(--surface); stroke: var(--ok); stroke-width: 1.5; }
+.d-txn { fill: var(--accent-soft); stroke: var(--accent); stroke-width: 1; stroke-dasharray: 4 3; }
+.d-edge { fill: none; stroke: var(--line); stroke-width: 1.4; }
+.d-edge.accent { stroke: var(--accent); stroke-width: 1.8; }
+.d-edge.bad { stroke: var(--bad); }
+.d-dash { stroke-dasharray: 5 4; }
+.d-life { stroke: var(--border); stroke-width: 1.25; stroke-dasharray: 3 4; }
+.d-head { fill: var(--line); }
+.d-head.accent { fill: var(--accent); }
+.d-head.bad { fill: var(--bad); }
+.d-t { font-size: 13.5px; fill: currentColor; }
+.d-b { font-weight: 650; }
+.d-mono { font-family: var(--mono); font-size: 12.5px; }
+.d-m { font-size: 12px; fill: var(--muted); }
+/* Edge labels get a halo in the canvas colour, so they stay legible where
+   they cross a line. */
+.d-l {
+  font-size: 12px;
+  fill: var(--muted);
+  paint-order: stroke;
+  stroke: var(--surface);
+  stroke-width: 4px;
+  stroke-linejoin: round;
+}
+.d-c-accent { fill: var(--accent); }
+.d-c-bad { fill: var(--bad); }
+.d-c-ok { fill: var(--ok); }
+
+/* Mermaid (only the generated ER diagram): the source text stays visible if
+   the script can't run. */
 pre.mermaid {
   background: var(--surface);
   text-align: center;
