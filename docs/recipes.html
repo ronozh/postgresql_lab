@@ -52,7 +52,7 @@
 <ul>
   <li>Endpoints: <a href="#list">a paginated list</a> · <a href="#field">a field in a response</a> · <a href="#patch">a partial update (PATCH)</a> · <a href="#delete">a delete</a></li>
   <li>Schema: <a href="#column">a column</a> · <a href="#index">an index</a></li>
-  <li>Cross-cutting: <a href="#setting">a setting</a> · <a href="#handler">one exception handler for many errors</a> · <a href="#middleware">a middleware</a></li>
+  <li>Cross-cutting: <a href="#setting">a setting</a> · <a href="#handler">a new domain error</a> · <a href="#middleware">a middleware</a></li>
   <li>Entry points: <a href="#job">a command-line job reusing a service</a></li>
 </ul></div>
 <p>Every recipe follows the same loop: failing test at the lowest level that can express the behaviour, minimal code, whole suite green, docs updated (<a href="tdd.html">TDD checklist</a>).</p>
@@ -140,6 +140,11 @@ def update_price(conn: Connection, source: str, isin: str, price_date: date,
     )
     return conn.execute(stmt).mappings().one_or_none()
 
+# errors.py: the kind decides the status code, so no router change is needed
+class PriceNotFound(NotFound):
+    def __init__(self, source: str, isin: str, price_date: date):
+        super().__init__(f"No price: source={source} isin={isin} date={price_date}")
+
 # service.py: outer method owns the transaction, inner one joins the caller's
 def correct_price(self, source: str, isin: str, price_date: date,
                   correction: PriceCorrection) -&gt; StoredPrice:
@@ -164,10 +169,8 @@ def correct_price_in(self, conn: Connection, source: str, isin: str,
 @router.patch("/{source}/{isin}/{price_date}", response_model=StoredPrice)
 def correct_price(source: str, isin: str, price_date: date,
                   correction: PriceCorrection, service: PriceServiceDep) -&gt; StoredPrice:
-    try:
-        return service.correct_price(source, isin, price_date, correction)
-    except PriceNotFound as exc:
-        raise HTTPException(status_code=404, detail=str(exc))</code></pre>
+    # PriceNotFound propagates; the handler in app/main.py makes it a 404.
+    return service.correct_price(source, isin, price_date, correction)</code></pre>
 <pre><code>PATCH .../AU0000ACGB02/2026-11-27  {"price": "101.3"}  -&gt; 200 {..., "price": "101.300000", ...}
 PATCH .../AU0000ACGB02/2026-11-27  {"currency": "USD"}  -&gt; 200 {..., "price": "101.250000", "currency": "USD", ...}
 PATCH .../AU0000ACGB02/2026-11-27  {}                  -&gt; 422 "Value error, give at least one field to change"
@@ -178,7 +181,8 @@ PATCH .../AU0000ACGB02/2026-11-28  {"price": "1"}      -&gt; 404 {"detail": "No 
   <li><strong>"Not sent" and "sent as null" are different.</strong> <code>Decimal | None = None</code> makes the field optional but also accepts an explicit <code>null</code>, which would reach a <code>NOT NULL</code> column and fail as a 500. The second check in the validator turns that into a 422.</li>
   <li><code>price_date: date</code> in the path is converted and validated like a query parameter.</li>
   <li><strong>Two service methods</strong>, as for every write: <code>correct_price</code> owns the transaction and logs; <code>correct_price_in</code> does the work on a caller's connection, so another action can include a correction in its own transaction (<a href="layers.html#transactions">why</a>).</li>
-  <li><strong>Tests</strong>: unit (empty body rejected), API (404 mapping, arguments), integration (only sent fields change).</li>
+  <li><strong><code>PriceNotFound(NotFound)</code></strong>: choosing the kind is the whole HTTP decision; the router stays a one-line call (<a href="layers.html#errors">Error handling</a>).</li>
+  <li><strong>Tests</strong>: unit (empty body rejected), API (404 for <code>PriceNotFound</code>, arguments), integration (only sent fields change).</li>
 </ul>
 
 <h2 id="delete">A delete</h2>
@@ -207,10 +211,7 @@ def delete_instrument_in(self, conn: Connection, source: str, isin: str) -&gt; N
 @router.delete("/instruments/{source}/{isin}", status_code=status.HTTP_204_NO_CONTENT)
 def delete_instrument(source: str, isin: str,
                       service: Annotated[InstrumentService, Depends(get_instrument_service)]) -&gt; Response:
-    try:
-        service.delete_instrument(source, isin)
-    except InstrumentNotFound as exc:
-        raise HTTPException(status_code=404, detail=str(exc))
+    service.delete_instrument(source, isin)      # InstrumentNotFound -&gt; 404 via the handler
     return Response(status_code=status.HTTP_204_NO_CONTENT)</code></pre>
 <pre><code>DELETE /instruments/VENDOR_A/AU0000ACGB01   -&gt; 204 (empty body)
 DELETE /instruments/VENDOR_A/AU0000ACGB01   -&gt; 404 {"detail": "Instrument not found: source=VENDOR_A isin=AU0000ACGB01"}</code></pre>
@@ -275,28 +276,29 @@ def test_max_page_size_default(settings_env):
   <li>Document it in the configuration table on <a href="bootstrap.html">Bootstrap</a>. Secrets use <code>SecretStr</code> and never get a default.</li>
 </ul>
 
-<h2 id="handler">One exception handler for many errors</h2>
-<p>When the same <code>except X: raise HTTPException(...)</code> appears in many endpoints, give domain errors a small hierarchy and map it once:</p>
-<pre><code># app/core/errors.py: shared by every feature, imports nothing from them
-class DomainError(Exception):
-    """Base for business errors. Subclasses say which kind."""
+<h2 id="handler">A new domain error</h2>
+<p><strong>This is now the project default</strong>, already wired in <code>app/main.py</code>: domain errors declare a <em>kind</em>, and one exception handler maps kinds to status codes. Routers have no <code>try/except</code> for them. The rationale and the status code guide are in <a href="layers.html#errors">Writing each layer: error handling</a>.</p>
+<pre><code># app/core/errors.py: the kinds (already there)
+class DomainError(Exception): ...          # bare: 400
+class NotFound(DomainError): ...           # 404
+class Conflict(DomainError): ...           # 409
+class InvalidInput(DomainError): ...       # 422
 
-class NotFound(DomainError): ...
-class Conflict(DomainError): ...
+# app/&lt;feature&gt;/errors.py: your error picks a kind
+class PriceNotFound(NotFound):
+    def __init__(self, source: str, isin: str, price_date: date):
+        super().__init__(f"No price: source={source} isin={isin} date={price_date}")
 
-# app/instrument/errors.py
-class InstrumentNotFound(NotFound): ...
-
-# app/main.py
-STATUS = {NotFound: 404, Conflict: 409}
-
-@app.exception_handler(DomainError)
-def domain_error_handler(request: Request, exc: DomainError) -&gt; JSONResponse:
-    status = next(code for cls, code in STATUS.items() if isinstance(exc, cls))
-    return JSONResponse(status_code=status, content={"detail": str(exc)})</code></pre>
-<pre><code>raise NotFound("no such thing")   -&gt; 404 {"detail": "no such thing"}
-raise Conflict("already there")   -&gt; 409 {"detail": "already there"}</code></pre>
-<p>The routers then lose their <code>try/except</code> blocks. Keep the existing API tests: they prove the mapping still holds. Until there are several features with the same error kinds, the explicit mapping in each router (as today) is simpler.</p>
+# app/&lt;feature&gt;/service.py: raise it; nothing else changes
+raise PriceNotFound(source, isin, price_date)</code></pre>
+<pre><code>PATCH /prices/VENDOR_A/AU0000ACGB02/2026-11-28  {"price": "1"}
+-&gt; 404 {"detail": "No price: source=VENDOR_A isin=AU0000ACGB02 date=2026-11-28"}</code></pre>
+<ol>
+  <li><strong>Test first</strong>: an API test with the fake service raising the new error, asserting the status and <code>{"detail": ...}</code>.</li>
+  <li><strong>Pick the kind</strong> with the status code guide: does the URL address something missing (404), does the body break a rule or refer to missing data (422), or does it clash with stored data (409)?</li>
+  <li><strong>Write the message for the client</strong>: identifiers, no raw database text, no secrets. Log the technical detail in the service instead.</li>
+  <li><strong>A new kind</strong> (say, a 403) is rare: add it to <code>app/core/errors.py</code> and to <code>STATUS_BY_KIND</code> in <code>app/main.py</code>, with a case in <code>tests/api/test_error_handlers.py</code>.</li>
+</ol>
 
 <h2 id="middleware">A middleware</h2>
 <ol>
@@ -318,7 +320,7 @@ import sys
 
 from app.core.logging import setup_logging
 from app.db.engine import get_engine
-from app.instrument.errors import DuplicateInstrument, InputFileNotFound
+from app.core.errors import DomainError
 from app.instrument.service import InstrumentService
 
 
@@ -333,9 +335,9 @@ def main(argv: list[str] | None = None) -&gt; int:
     service = InstrumentService(get_engine())
     try:
         result = service.ingest_file(args.file_path, args.source)
-    except (InputFileNotFound, DuplicateInstrument) as exc:
-        # Domain errors become an exit code here, as they become a status
-        # code in the router.
+    except DomainError as exc:
+        # Any business error becomes exit code 1 here, as the handler in
+        # app/main.py turns it into a 4xx for HTTP.
         print(f"error: {exc}", file=sys.stderr)
         return 1
     print(result.model_dump_json())
@@ -350,8 +352,8 @@ if __name__ == "__main__":
 {"lines_read":10,"rows_inserted":10,"lines_failed":0}                       (exit code 0)
 
 $ # again: the same domain error as the API's 409
-error: duplicate key value violates unique constraint "uq_instrument_source_isin_source" ...   (exit code 1)</code></pre>
-<p>Notice what didn't change: the service. That is the payoff of keeping HTTP out of it. Test <code>main([...])</code> directly in an integration test: it takes <code>argv</code> as a list and returns the exit code.</p>
+error: Instrument already exists for this source: source=VENDOR_A   (exit code 1)</code></pre>
+<p>Notice what didn't change: the service. That is the payoff of keeping HTTP out of it. Catching <code>DomainError</code> rather than a list of errors means a new error needs no change here either. Test <code>main([...])</code> directly in an integration test: it takes <code>argv</code> as a list and returns the exit code.</p>
 
       <footer class="pager">
         <a href="layers.html">← Writing each layer</a>

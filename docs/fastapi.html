@@ -164,15 +164,16 @@ def create_price(isin: str, body: PriceIn) -&gt; dict:
 <p>There are two ways to turn domain errors into HTTP:</p>
 <table>
   <tr><th>Approach</th><th>Looks like</th><th>Good when</th></tr>
-  <tr><td><strong>Map in the router</strong> (this repo)</td><td><pre><code>try:
+  <tr><td><strong>Map in the router</strong></td><td><pre><code>try:
     return service.get_instrument(source, isin)
 except InstrumentNotFound as exc:
     raise HTTPException(404, detail=str(exc))</code></pre></td><td>Few endpoints, and each endpoint's error mapping is visible where you read it.</td></tr>
-  <tr><td><strong>Exception handler</strong> on the app</td><td><pre><code>@app.exception_handler(NotFound)
-def not_found_handler(request: Request, exc: NotFound) -&gt; JSONResponse:
-    return JSONResponse(status_code=404, content={"detail": str(exc)})</code></pre></td><td>Many endpoints share the same errors: one base class (<code>class NotFound(DomainError)</code>), one handler, no try/except in routers.</td></tr>
+  <tr><td><strong>Exception handler</strong> on the app (this repo)</td><td><pre><code>@app.exception_handler(DomainError)
+def domain_error_handler(request: Request, exc: DomainError) -&gt; JSONResponse:
+    status = ...   # NotFound -&gt; 404, Conflict -&gt; 409, ...
+    return JSONResponse(status_code=status, content={"detail": str(exc)})</code></pre></td><td>Errors cross features, so mapping must not depend on each router remembering them: one base class per kind, one handler, no try/except in routers.</td></tr>
 </table>
-<p>Both keep HTTP out of the service. Start with the first; switch to the second when the same <code>except</code> appears in many endpoints.</p>
+<p>Both keep HTTP out of the service. This project uses the handler: a router that forgets another feature's error would turn a business problem into a 500. A handler registered for a base class also catches every subclass, because FastAPI looks it up along the exception's class hierarchy. The rationale and the status code guide are in <a href="layers.html#errors">Writing each layer: error handling</a>.</p>
 <p>Status codes FastAPI produces on its own: <strong>404</strong> <code>{"detail":"Not Found"}</code> for an unknown path, <strong>405</strong> <code>Method Not Allowed</code> for a known path with the wrong method, <strong>422</strong> for validation, <strong>500</strong> for unhandled exceptions, and <strong>307</strong> redirect for a missing trailing slash (<code>GET /items</code> when the route is <code>/items/</code>).</p>
 
 <h2>OpenAPI and /docs</h2>
@@ -205,7 +206,7 @@ def not_found_handler(request: Request, exc: NotFound) -&gt; JSONResponse:
 
 <h2>Best practices</h2>
 <ul>
-  <li><strong>Thin endpoints.</strong> Parse, call one service method, map errors, return. If an endpoint has an <code>if</code> about business rules or touches SQL, move that into the service. See <a href="layers.html">Writing each layer</a>.</li>
+  <li><strong>Thin endpoints.</strong> Parse, call one service method, return; errors go to the exception handler. If an endpoint has an <code>if</code> about business rules or touches SQL, move that into the service. See <a href="layers.html">Writing each layer</a>.</li>
   <li><strong>A request schema and a response schema per endpoint</strong> (<code>IngestRequest</code>, <code>IngestResult</code>), never the table model. The API contract and the table then evolve independently.</li>
   <li><strong>Plain <code>def</code></strong> unless everything inside is truly async (see <a href="uvicorn.html">uvicorn</a>).</li>
   <li><strong>Let types validate.</strong> Constraints in the signature or schema, not hand-written <code>if not x: raise HTTPException(400)</code>.</li>

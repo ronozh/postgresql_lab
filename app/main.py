@@ -1,4 +1,5 @@
-"""Entry point: set up logging, create the app, include feature routers.
+"""Entry point: set up logging, create the app, include feature routers, map
+domain errors to status codes.
 
 Endpoints are plain `def`. FastAPI runs them in a thread pool, so blocking
 DB and file calls don't freeze the server.
@@ -7,9 +8,11 @@ DB and file calls don't freeze the server.
 import logging
 from typing import Annotated
 
-from fastapi import Depends, FastAPI, HTTPException
+from fastapi import Depends, FastAPI, HTTPException, Request
+from fastapi.responses import JSONResponse
 from sqlalchemy import Engine, text
 
+from app.core.errors import Conflict, DomainError, InvalidInput, NotFound
 from app.core.logging import setup_logging
 from app.db.engine import get_engine
 from app.instrument.router import router as instrument_router
@@ -22,6 +25,30 @@ log = logging.getLogger(__name__)
 # `alembic upgrade head` before uvicorn starts.
 app = FastAPI(title="postgresql_lab")
 app.include_router(instrument_router)
+
+# The one place that turns business errors into status codes. Order matters:
+# the first kind the error is an instance of wins, so list the most specific
+# first if kinds ever subclass each other.
+STATUS_BY_KIND: dict[type[DomainError], int] = {
+    NotFound: 404,
+    Conflict: 409,
+    InvalidInput: 422,
+}
+
+
+@app.exception_handler(DomainError)
+def domain_error_handler(request: Request, exc: DomainError) -> JSONResponse:
+    # A bare DomainError has no kind: still the client's fault, so 400, not 500.
+    status = next(
+        (code for kind, code in STATUS_BY_KIND.items() if isinstance(exc, kind)), 400
+    )
+    # WARNING, not ERROR: a 4xx is the client's problem, not a crash.
+    log.warning(
+        "%s %s -> %d %s: %s",
+        request.method, request.url.path, status, type(exc).__name__, exc,
+    )
+    # Same {"detail": ...} shape as HTTPException, so clients see no change.
+    return JSONResponse(status_code=status, content={"detail": str(exc)})
 
 
 # Lives here rather than in a feature: it checks the app's infrastructure,

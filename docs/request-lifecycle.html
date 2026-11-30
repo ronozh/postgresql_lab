@@ -117,10 +117,10 @@
       <text class="d-l" x="370" y="413" text-anchor="middle">result or domain error</text>
 
       <line class="d-edge d-dash" x1="308" y1="450" x2="186" y2="450" marker-end="url(#rl-arrow)"/>
-      <text class="d-l" x="246" y="443" text-anchor="middle">result or 404 / 409</text>
+      <text class="d-l" x="246" y="443" text-anchor="middle">result or domain error</text>
 
       <line class="d-edge d-dash" x1="184" y1="480" x2="62" y2="480" marker-end="url(#rl-arrow)"/>
-      <text class="d-l" x="122" y="473" text-anchor="middle">JSON response</text>
+      <text class="d-l" x="122" y="473" text-anchor="middle">200, or 404 / 409</text>
     </svg>
   </div>
   <figcaption>Solid arrows are calls, dashed arrows are returns. Everything inside the shaded box is one transaction: either all rows are committed, or none are.</figcaption>
@@ -137,15 +137,15 @@
   <li><strong>Repository.</strong> <code>insert_instruments()</code> builds one dict per row (<code>isin</code>, <code>source</code>, <code>payload</code>) and runs <code>conn.execute(insert(InstrumentSource), values)</code>: one INSERT with many parameter sets. It doesn't commit.</li>
   <li><strong>Commit or roll back.</strong> Leaving the <code>with</code> block commits. If any row violates the unique key, Postgres raises, the block exits with an exception, and SQLAlchemy rolls back: no row of the batch is kept. The service checks the SQLSTATE: <code>23505</code> (unique violation) becomes <code>DuplicateInstrument</code>; anything else is re-raised as a bug.</li>
   <li><strong>Result.</strong> The service logs and returns <code>IngestResult(lines_read, rows_inserted, lines_failed)</code>.</li>
-  <li><strong>Error mapping and response.</strong> The router returns the result, which FastAPI serialises through <code>response_model</code>, or maps the domain error to an HTTP status (table below).</li>
+  <li><strong>Response or error.</strong> The router returns the result, which FastAPI serialises through <code>response_model</code>. A domain error passes through the router untouched; the exception handler in <code>app/main.py</code> maps its kind to a status, logs one WARNING line and sends <code>{"detail": ...}</code> (table below).</li>
 </ol>
 
 <h2>Where each outcome comes from</h2>
 <table>
   <tr><th>Status</th><th>Raised by</th><th>Meaning</th></tr>
   <tr><td><span class="green">200</span></td><td>router returns <code>IngestResult</code></td><td>All valid rows committed.</td></tr>
-  <tr><td>404</td><td><code>InputFileNotFound</code> (service) → router</td><td>No file at <code>file_path</code> inside the container.</td></tr>
-  <tr><td>409</td><td><code>DuplicateInstrument</code> (service) → router</td><td>An <code>(isin, source)</code> already exists, or repeats within the file. Nothing inserted.</td></tr>
+  <tr><td>404</td><td><code>InputFileNotFound</code> (service, a <code>NotFound</code>) → handler</td><td>No file at <code>file_path</code> inside the container.</td></tr>
+  <tr><td>409</td><td><code>DuplicateInstrument</code> (service, a <code>Conflict</code>) → handler</td><td>An <code>(isin, source)</code> already exists, or repeats within the file. Nothing inserted.</td></tr>
   <tr><td>422</td><td>FastAPI validation</td><td>Body missing a field or of the wrong type. Service not called.</td></tr>
   <tr><td><span class="red">500</span></td><td>anything unexpected</td><td>A bug, e.g. a non-unique constraint violation. Logged with a traceback.</td></tr>
 </table>

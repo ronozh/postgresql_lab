@@ -57,7 +57,7 @@
 
 <p>Files, in reading order:</p>
 <ol>
-  <li><a href="#config">app/core/config.py</a> and <a href="#logging">app/core/logging.py</a>: settings and logs</li>
+  <li><a href="#config">app/core/config.py</a>, <a href="#logging">app/core/logging.py</a> and <a href="#core-errors">app/core/errors.py</a>: settings, logs and error kinds</li>
   <li><a href="#base">app/db/base.py</a>, <a href="#models">app/db/models/</a>, <a href="#engine">app/db/engine.py</a>: the database layer</li>
   <li><a href="#schemas">schemas.py</a>, <a href="#errors">errors.py</a>, <a href="#reader">reader.py</a>, <a href="#repository">repository.py</a>, <a href="#service">service.py</a>, <a href="#router">router.py</a>: the instrument feature</li>
   <li><a href="#main">app/main.py</a> and <a href="#entrypoint">scripts/entrypoint.sh</a>: start-up</li>
@@ -137,6 +137,38 @@
   <li><span class="ln">L14</span> Reading settings here is what makes a missing <code>DATABASE_URL</code> stop the app at import time: <code>main.py</code> calls this first.</li>
   <li><span class="ln">L18–27</span> One handler on the root logger; every module's logger propagates to it. <code>force=True</code> replaces handlers installed earlier, so this configuration always wins.</li>
   <li><span class="ln">L32–33</span> SQL echo by raising one logger's level, so SQL lines use the same handler and format. The <a href="logging.html">Logging</a> page explains the tree, and why uvicorn's lines still look different.</li>
+</ol>
+
+<h2 id="core-errors">app/core/errors.py: kinds of business error</h2>
+<p class="file"><code>app/core/errors.py</code></p>
+<pre class="listing"><code><span class="ln"> 1</span>  &quot;&quot;&quot;Kinds of business error, shared by every feature.
+<span class="ln"> 2</span>
+<span class="ln"> 3</span>  A feature&#x27;s errors subclass one of these (InstrumentNotFound(NotFound)), and
+<span class="ln"> 4</span>  the one exception handler in app/main.py turns the kind into a status code.
+<span class="ln"> 5</span>  The kinds follow HTTP&#x27;s categories, not features, but import nothing from
+<span class="ln"> 6</span>  HTTP, so services stay usable from a CLI or a job. Add a kind only for a
+<span class="ln"> 7</span>  genuinely new category; feature-specific errors live in the feature.
+<span class="ln"> 8</span>  &quot;&quot;&quot;
+<span class="ln"> 9</span>
+<span class="ln">10</span>
+<span class="ln">11</span>  class DomainError(Exception):
+<span class="ln">12</span>      &quot;&quot;&quot;Base for every business error. Raised bare, it becomes a 400.&quot;&quot;&quot;
+<span class="ln">13</span>
+<span class="ln">14</span>
+<span class="ln">15</span>  class NotFound(DomainError):
+<span class="ln">16</span>      &quot;&quot;&quot;The thing the request addresses doesn&#x27;t exist.&quot;&quot;&quot;
+<span class="ln">17</span>
+<span class="ln">18</span>
+<span class="ln">19</span>  class Conflict(DomainError):
+<span class="ln">20</span>      &quot;&quot;&quot;The request clashes with stored data (a duplicate, a file already loaded).&quot;&quot;&quot;
+<span class="ln">21</span>
+<span class="ln">22</span>
+<span class="ln">23</span>  class InvalidInput(DomainError):
+<span class="ln">24</span>      &quot;&quot;&quot;Well-formed input that breaks a business rule or refers to missing data.&quot;&quot;&quot;</code></pre>
+<ol class="lines">
+  <li><span class="ln">L1–8</span> The file holds only <em>kinds</em>, which follow HTTP's categories (not found, conflict, invalid input), not features. Feature errors live in each feature and subclass one of these.</li>
+  <li><span class="ln">L11–12</span> <code>DomainError</code> is the class the handler in <code>main.py</code> is registered for, so every subclass reaches it. Raised bare it becomes a 400: still the client's problem, never a 500.</li>
+  <li><span class="ln">L15–24</span> Three kinds, three status codes (404, 409, 422). There is no HTTP import: the kinds say what went wrong, and only the handler says which status that is. A new kind is added only for a genuinely new category (say, a 403).</li>
 </ol>
 
 <h2 id="base">app/db/base.py: Base and naming convention</h2>
@@ -320,29 +352,35 @@
 <pre class="listing"><code><span class="ln"> 1</span>  &quot;&quot;&quot;Domain exceptions for the instrument feature.
 <span class="ln"> 2</span>
 <span class="ln"> 3</span>  The service raises these instead of HTTPException, so it stays usable from a
-<span class="ln"> 4</span>  CLI or batch job. The router alone decides which HTTP status each one means.
-<span class="ln"> 5</span>  &quot;&quot;&quot;
-<span class="ln"> 6</span>
-<span class="ln"> 7</span>
-<span class="ln"> 8</span>  class InputFileNotFound(Exception):
-<span class="ln"> 9</span>      def __init__(self, file_path: str):
-<span class="ln">10</span>          super().__init__(f&quot;File not found: {file_path}&quot;)
-<span class="ln">11</span>          self.file_path = file_path
-<span class="ln">12</span>
-<span class="ln">13</span>
-<span class="ln">14</span>  class DuplicateInstrument(Exception):
-<span class="ln">15</span>      &quot;&quot;&quot;An (isin, source) pair in the batch already exists; nothing was inserted.&quot;&quot;&quot;
+<span class="ln"> 4</span>  CLI or batch job. Each subclasses a kind from app/core/errors.py; the handler
+<span class="ln"> 5</span>  in app/main.py maps the kind to a status code. The message is what clients
+<span class="ln"> 6</span>  see, so it never carries raw database text.
+<span class="ln"> 7</span>  &quot;&quot;&quot;
+<span class="ln"> 8</span>
+<span class="ln"> 9</span>  from app.core.errors import Conflict, NotFound
+<span class="ln">10</span>
+<span class="ln">11</span>
+<span class="ln">12</span>  class InputFileNotFound(NotFound):
+<span class="ln">13</span>      def __init__(self, file_path: str):
+<span class="ln">14</span>          super().__init__(f&quot;File not found: {file_path}&quot;)
+<span class="ln">15</span>          self.file_path = file_path
 <span class="ln">16</span>
 <span class="ln">17</span>
-<span class="ln">18</span>  class InstrumentNotFound(Exception):
-<span class="ln">19</span>      def __init__(self, source: str, isin: str):
-<span class="ln">20</span>          super().__init__(f&quot;Instrument not found: source={source} isin={isin}&quot;)
-<span class="ln">21</span>          self.source = source
-<span class="ln">22</span>          self.isin = isin</code></pre>
+<span class="ln">18</span>  class DuplicateInstrument(Conflict):
+<span class="ln">19</span>      &quot;&quot;&quot;An (isin, source) pair in the batch already exists; nothing was inserted.&quot;&quot;&quot;
+<span class="ln">20</span>
+<span class="ln">21</span>
+<span class="ln">22</span>  class InstrumentNotFound(NotFound):
+<span class="ln">23</span>      def __init__(self, source: str, isin: str):
+<span class="ln">24</span>          super().__init__(f&quot;Instrument not found: source={source} isin={isin}&quot;)
+<span class="ln">25</span>          self.source = source
+<span class="ln">26</span>          self.isin = isin</code></pre>
 <ol class="lines">
-  <li><span class="ln">L8–11</span> The message is built once, in the exception, so every caller (router, logs, a future CLI) shows the same text. The value is also kept as an attribute for callers that need it.</li>
-  <li><span class="ln">L14–15</span> <code>DuplicateInstrument</code> takes its message from the caller: the database's own error text, which names the clashing key.</li>
-  <li>No status codes anywhere in this file. Which HTTP status a business situation deserves is the router's decision.</li>
+  <li><span class="ln">L9</span> The feature imports the kinds from <code>app/core</code>; <code>app/core</code> never imports a feature.</li>
+  <li><span class="ln">L12–15</span> <code>InputFileNotFound(NotFound)</code>: the parent class is the whole HTTP decision (404). The message is built once, in the exception, so every caller (the handler, logs, a CLI) shows the same text; the value is also kept as an attribute for callers that need it.</li>
+  <li><span class="ln">L18–19</span> <code>DuplicateInstrument(Conflict)</code>: 409. The service writes its message, a clean one; the database's own text goes to the log only.</li>
+  <li><span class="ln">L22–26</span> <code>InstrumentNotFound(NotFound)</code>: 404, the same kind as a missing file.</li>
+  <li>No status codes anywhere in this file. Which status each kind gets is decided once, in <code>main.py</code> (<a href="layers.html#errors">Error handling</a>).</li>
 </ol>
 
 <h2 id="reader">app/instrument/reader.py: parsing, no I/O beyond the file</h2>
@@ -554,25 +592,29 @@
 <span class="ln"> 87</span>              if getattr(exc.orig, &quot;sqlstate&quot;, None) != UNIQUE_VIOLATION:
 <span class="ln"> 88</span>                  raise
 <span class="ln"> 89</span>              # Only the savepoint is rolled back; the caller decides the rest.
-<span class="ln"> 90</span>              log.error(&quot;Duplicate instrument, savepoint rolled back: %s&quot;, exc.orig)
-<span class="ln"> 91</span>              raise DuplicateInstrument(str(exc.orig)) from exc
-<span class="ln"> 92</span>
-<span class="ln"> 93</span>      def get_instrument(self, source: str, isin: str) -&gt; StoredInstrument:
-<span class="ln"> 94</span>          &quot;&quot;&quot;Raises InstrumentNotFound if there is no row for (source, isin).&quot;&quot;&quot;
-<span class="ln"> 95</span>          # connect(), not begin(): a single read has nothing to commit. The
-<span class="ln"> 96</span>          # connection still runs in a transaction, rolled back on close.
-<span class="ln"> 97</span>          with self._engine.connect() as conn:
-<span class="ln"> 98</span>              return self.get_instrument_in(conn, source, isin)
-<span class="ln"> 99</span>
-<span class="ln">100</span>      def get_instrument_in(
-<span class="ln">101</span>          self, conn: Connection, source: str, isin: str
-<span class="ln">102</span>      ) -&gt; StoredInstrument:
-<span class="ln">103</span>          &quot;&quot;&quot;get_instrument on the caller&#x27;s connection, so it also sees rows
-<span class="ln">104</span>          that transaction has written but not yet committed.&quot;&quot;&quot;
-<span class="ln">105</span>          row = repository.get_instrument(conn, source, isin)
-<span class="ln">106</span>          if row is None:
-<span class="ln">107</span>              raise InstrumentNotFound(source, isin)
-<span class="ln">108</span>          return StoredInstrument(**row)</code></pre>
+<span class="ln"> 90</span>              # The raw Postgres text (constraint name, SQL DETAIL) goes to the
+<span class="ln"> 91</span>              # log only: the error&#x27;s message is what clients see.
+<span class="ln"> 92</span>              log.error(&quot;Duplicate instrument, savepoint rolled back: %s&quot;, exc.orig)
+<span class="ln"> 93</span>              raise DuplicateInstrument(
+<span class="ln"> 94</span>                  f&quot;Instrument already exists for this source: source={source}&quot;
+<span class="ln"> 95</span>              ) from exc
+<span class="ln"> 96</span>
+<span class="ln"> 97</span>      def get_instrument(self, source: str, isin: str) -&gt; StoredInstrument:
+<span class="ln"> 98</span>          &quot;&quot;&quot;Raises InstrumentNotFound if there is no row for (source, isin).&quot;&quot;&quot;
+<span class="ln"> 99</span>          # connect(), not begin(): a single read has nothing to commit. The
+<span class="ln">100</span>          # connection still runs in a transaction, rolled back on close.
+<span class="ln">101</span>          with self._engine.connect() as conn:
+<span class="ln">102</span>              return self.get_instrument_in(conn, source, isin)
+<span class="ln">103</span>
+<span class="ln">104</span>      def get_instrument_in(
+<span class="ln">105</span>          self, conn: Connection, source: str, isin: str
+<span class="ln">106</span>      ) -&gt; StoredInstrument:
+<span class="ln">107</span>          &quot;&quot;&quot;get_instrument on the caller&#x27;s connection, so it also sees rows
+<span class="ln">108</span>          that transaction has written but not yet committed.&quot;&quot;&quot;
+<span class="ln">109</span>          row = repository.get_instrument(conn, source, isin)
+<span class="ln">110</span>          if row is None:
+<span class="ln">111</span>              raise InstrumentNotFound(source, isin)
+<span class="ln">112</span>          return StoredInstrument(**row)</code></pre>
 <ol class="lines">
   <li><span class="ln">L6–10</span> The shape of every service method that touches the database: an <em>outer</em> method that owns the transaction and an <em>inner</em> one that runs on the caller's connection. <a href="layers.html#transactions">Writing each layer: who owns the transaction</a> explains why.</li>
   <li><span class="ln">L31</span> The SQLSTATE for a unique violation, named. Matching the code is stable; matching message text is not.</li>
@@ -585,125 +627,146 @@
   <li><span class="ln">L72</span> The inner write method. It takes a <code>Connection</code> that is already in a transaction and never commits: whoever called it decides. A future price load can call it and then insert prices on the same connection, so both commit or neither does.</li>
   <li><span class="ln">L82–83</span> <code>begin_nested()</code> issues a <code>SAVEPOINT</code>. If the insert fails, only the work since the savepoint is undone and the caller's transaction stays usable. Without it, Postgres would reject every later statement with "current transaction is aborted" (<a href="sqlalchemy.html">SQLAlchemy</a> covers savepoints).</li>
   <li><span class="ln">L84–88</span> Catch narrowly: only <code>IntegrityError</code>, and of those only unique violations. Any other constraint failure is a bug and is re-raised unchanged with a bare <code>raise</code>, to surface as a 500.</li>
-  <li><span class="ln">L89–91</span> Log what happened here (only the savepoint was rolled back) and raise the domain error; <code>from exc</code> keeps the database error in the traceback.</li>
-  <li><span class="ln">L97–98</span> <code>engine.connect()</code> for a read: nothing to commit. The connection is released as soon as the block ends.</li>
-  <li><span class="ln">L100–104</span> The inner read: the same lookup on the caller's connection, so it also sees rows that transaction has written but not yet committed.</li>
-  <li><span class="ln">L106–108</span> "Not found" is a business outcome, so it is a domain error, not <code>None</code> passed up to the router. <code>StoredInstrument(**row)</code> maps the row to the response schema (and validates it).</li>
+  <li><span class="ln">L89–95</span> Log what happened here (only the savepoint was rolled back), with the raw database text, which names the constraint and the clashing key. Then raise the domain error with a <em>clean</em> message: that message becomes the client's <code>detail</code>, so no database text goes in it. <code>from exc</code> keeps the database error in the traceback.</li>
+  <li><span class="ln">L101–102</span> <code>engine.connect()</code> for a read: nothing to commit. The connection is released as soon as the block ends.</li>
+  <li><span class="ln">L104–108</span> The inner read: the same lookup on the caller's connection, so it also sees rows that transaction has written but not yet committed.</li>
+  <li><span class="ln">L110–112</span> "Not found" is a business outcome, so it is a domain error, not <code>None</code> passed up to the router. <code>StoredInstrument(**row)</code> maps the row to the response schema (and validates it).</li>
 </ol>
 
 <h2 id="router">app/instrument/router.py: HTTP only</h2>
 <p class="file"><code>app/instrument/router.py</code></p>
-<pre class="listing"><code><span class="ln"> 1</span>  &quot;&quot;&quot;HTTP only: parse the request, call the service, map domain errors to
-<span class="ln"> 2</span>  status codes. Nothing here knows about SQL or files.
-<span class="ln"> 3</span>  &quot;&quot;&quot;
-<span class="ln"> 4</span>
-<span class="ln"> 5</span>  from typing import Annotated
-<span class="ln"> 6</span>
-<span class="ln"> 7</span>  from fastapi import APIRouter, Depends, HTTPException
-<span class="ln"> 8</span>
-<span class="ln"> 9</span>  from app.db.engine import get_engine
-<span class="ln">10</span>  from app.instrument.errors import (
-<span class="ln">11</span>      DuplicateInstrument,
-<span class="ln">12</span>      InputFileNotFound,
-<span class="ln">13</span>      InstrumentNotFound,
-<span class="ln">14</span>  )
-<span class="ln">15</span>  from app.instrument.schemas import IngestRequest, IngestResult, StoredInstrument
-<span class="ln">16</span>  from app.instrument.service import InstrumentService
+<pre class="listing"><code><span class="ln"> 1</span>  &quot;&quot;&quot;HTTP only: parse the request, call the service, return the result.
+<span class="ln"> 2</span>
+<span class="ln"> 3</span>  No try/except for domain errors: they propagate to the one handler in
+<span class="ln"> 4</span>  app/main.py, which owns the status codes. Nothing here knows about SQL or
+<span class="ln"> 5</span>  files.
+<span class="ln"> 6</span>  &quot;&quot;&quot;
+<span class="ln"> 7</span>
+<span class="ln"> 8</span>  from typing import Annotated
+<span class="ln"> 9</span>
+<span class="ln">10</span>  from fastapi import APIRouter, Depends
+<span class="ln">11</span>
+<span class="ln">12</span>  from app.db.engine import get_engine
+<span class="ln">13</span>  from app.instrument.schemas import IngestRequest, IngestResult, StoredInstrument
+<span class="ln">14</span>  from app.instrument.service import InstrumentService
+<span class="ln">15</span>
+<span class="ln">16</span>  router = APIRouter(tags=[&quot;instrument&quot;])
 <span class="ln">17</span>
-<span class="ln">18</span>  router = APIRouter(tags=[&quot;instrument&quot;])
-<span class="ln">19</span>
-<span class="ln">20</span>
-<span class="ln">21</span>  # The service comes in through Depends rather than being built inside the
-<span class="ln">22</span>  # endpoint, so API tests can swap in a fake with app.dependency_overrides
-<span class="ln">23</span>  # and run without a database.
-<span class="ln">24</span>  def get_instrument_service() -&gt; InstrumentService:
-<span class="ln">25</span>      return InstrumentService(get_engine())
-<span class="ln">26</span>
-<span class="ln">27</span>
-<span class="ln">28</span>  @router.post(&quot;/ingest&quot;, response_model=IngestResult)
-<span class="ln">29</span>  def ingest(
-<span class="ln">30</span>      req: IngestRequest,
-<span class="ln">31</span>      service: Annotated[InstrumentService, Depends(get_instrument_service)],
-<span class="ln">32</span>  ) -&gt; IngestResult:
-<span class="ln">33</span>      try:
-<span class="ln">34</span>          return service.ingest_file(req.file_path, req.source)
-<span class="ln">35</span>      except InputFileNotFound as exc:
-<span class="ln">36</span>          raise HTTPException(status_code=404, detail=str(exc))
-<span class="ln">37</span>      except DuplicateInstrument as exc:
-<span class="ln">38</span>          # 409 Conflict: the request is valid, but it clashes with data
-<span class="ln">39</span>          # already stored.
-<span class="ln">40</span>          raise HTTPException(status_code=409, detail=str(exc))
-<span class="ln">41</span>
-<span class="ln">42</span>
-<span class="ln">43</span>  @router.get(&quot;/instruments/{source}/{isin}&quot;, response_model=StoredInstrument)
-<span class="ln">44</span>  def get_instrument(
-<span class="ln">45</span>      source: str,
-<span class="ln">46</span>      isin: str,
-<span class="ln">47</span>      service: Annotated[InstrumentService, Depends(get_instrument_service)],
-<span class="ln">48</span>  ) -&gt; StoredInstrument:
-<span class="ln">49</span>      try:
-<span class="ln">50</span>          return service.get_instrument(source, isin)
-<span class="ln">51</span>      except InstrumentNotFound as exc:
-<span class="ln">52</span>          raise HTTPException(status_code=404, detail=str(exc))</code></pre>
+<span class="ln">18</span>
+<span class="ln">19</span>  # The service comes in through Depends rather than being built inside the
+<span class="ln">20</span>  # endpoint, so API tests can swap in a fake with app.dependency_overrides
+<span class="ln">21</span>  # and run without a database.
+<span class="ln">22</span>  def get_instrument_service() -&gt; InstrumentService:
+<span class="ln">23</span>      return InstrumentService(get_engine())
+<span class="ln">24</span>
+<span class="ln">25</span>
+<span class="ln">26</span>  @router.post(&quot;/ingest&quot;, response_model=IngestResult)
+<span class="ln">27</span>  def ingest(
+<span class="ln">28</span>      req: IngestRequest,
+<span class="ln">29</span>      service: Annotated[InstrumentService, Depends(get_instrument_service)],
+<span class="ln">30</span>  ) -&gt; IngestResult:
+<span class="ln">31</span>      return service.ingest_file(req.file_path, req.source)
+<span class="ln">32</span>
+<span class="ln">33</span>
+<span class="ln">34</span>  @router.get(&quot;/instruments/{source}/{isin}&quot;, response_model=StoredInstrument)
+<span class="ln">35</span>  def get_instrument(
+<span class="ln">36</span>      source: str,
+<span class="ln">37</span>      isin: str,
+<span class="ln">38</span>      service: Annotated[InstrumentService, Depends(get_instrument_service)],
+<span class="ln">39</span>  ) -&gt; StoredInstrument:
+<span class="ln">40</span>      return service.get_instrument(source, isin)</code></pre>
 <ol class="lines">
-  <li><span class="ln">L18</span> One <code>APIRouter</code> per feature; <code>tags</code> groups its routes in <code>/docs</code>.</li>
-  <li><span class="ln">L24–25</span> The dependency provider. A new service per request is cheap (it only holds the shared engine). Tests replace this exact function through <code>app.dependency_overrides</code> (<a href="dependency-injection.html">Dependency injection</a>).</li>
-  <li><span class="ln">L28</span> Method and path; <code>response_model</code> validates and filters what is returned.</li>
-  <li><span class="ln">L30</span> <code>req: IngestRequest</code>: a Pydantic model, so it comes from the JSON body (<a href="fastapi.html">FastAPI</a>).</li>
-  <li><span class="ln">L31</span> <code>Annotated[InstrumentService, Depends(...)]</code>: the type for readers and editors, the provider for FastAPI.</li>
-  <li><span class="ln">L33–40</span> The whole endpoint: call one service method, map each domain error to a status. 404 for a missing file, 409 for a clash with stored data. Anything else propagates and becomes a 500.</li>
-  <li><span class="ln">L43–48</span> Path parameters by name: <code>{source}</code> and <code>{isin}</code> in the path become the <code>source</code> and <code>isin</code> arguments.</li>
-  <li><span class="ln">L49–52</span> Same shape as <code>ingest</code>. Both endpoints are plain <code>def</code>, so they run in the thread pool and may block on the database (<a href="uvicorn.html">uvicorn and ASGI</a>).</li>
+  <li><span class="ln">L1–5</span> The docstring states the rule: no <code>try/except</code> for domain errors here.</li>
+  <li><span class="ln">L16</span> One <code>APIRouter</code> per feature; <code>tags</code> groups its routes in <code>/docs</code>.</li>
+  <li><span class="ln">L22–23</span> The dependency provider. A new service per request is cheap (it only holds the shared engine). Tests replace this exact function through <code>app.dependency_overrides</code> (<a href="dependency-injection.html">Dependency injection</a>).</li>
+  <li><span class="ln">L26</span> Method and path; <code>response_model</code> validates and filters what is returned.</li>
+  <li><span class="ln">L28</span> <code>req: IngestRequest</code>: a Pydantic model, so it comes from the JSON body (<a href="fastapi.html">FastAPI</a>).</li>
+  <li><span class="ln">L29</span> <code>Annotated[InstrumentService, Depends(...)]</code>: the type for readers and editors, the provider for FastAPI.</li>
+  <li><span class="ln">L31</span> The whole endpoint: one service call. If the service raises <code>InputFileNotFound</code> or <code>DuplicateInstrument</code>, the error passes straight through to the handler in <code>main.py</code>, which answers 404 or 409. Anything that isn't a domain error becomes a 500.</li>
+  <li><span class="ln">L34–39</span> Path parameters by name: <code>{source}</code> and <code>{isin}</code> in the path become the <code>source</code> and <code>isin</code> arguments.</li>
+  <li><span class="ln">L40</span> Same shape as <code>ingest</code>. Both endpoints are plain <code>def</code>, so they run in the thread pool and may block on the database (<a href="uvicorn.html">uvicorn and ASGI</a>).</li>
 </ol>
 
 <h2 id="main">app/main.py: the entry point</h2>
 <p class="file"><code>app/main.py</code></p>
-<pre class="listing"><code><span class="ln"> 1</span>  &quot;&quot;&quot;Entry point: set up logging, create the app, include feature routers.
-<span class="ln"> 2</span>
-<span class="ln"> 3</span>  Endpoints are plain `def`. FastAPI runs them in a thread pool, so blocking
-<span class="ln"> 4</span>  DB and file calls don&#x27;t freeze the server.
-<span class="ln"> 5</span>  &quot;&quot;&quot;
-<span class="ln"> 6</span>
-<span class="ln"> 7</span>  import logging
-<span class="ln"> 8</span>  from typing import Annotated
-<span class="ln"> 9</span>
-<span class="ln">10</span>  from fastapi import Depends, FastAPI, HTTPException
-<span class="ln">11</span>  from sqlalchemy import Engine, text
-<span class="ln">12</span>
-<span class="ln">13</span>  from app.core.logging import setup_logging
-<span class="ln">14</span>  from app.db.engine import get_engine
-<span class="ln">15</span>  from app.instrument.router import router as instrument_router
-<span class="ln">16</span>
-<span class="ln">17</span>  # Also loads settings, so a missing DATABASE_URL stops the app at startup.
-<span class="ln">18</span>  setup_logging()
-<span class="ln">19</span>  log = logging.getLogger(__name__)
-<span class="ln">20</span>
-<span class="ln">21</span>  # No schema work here: Alembic owns the schema. scripts/entrypoint.sh runs
-<span class="ln">22</span>  # `alembic upgrade head` before uvicorn starts.
-<span class="ln">23</span>  app = FastAPI(title=&quot;postgresql_lab&quot;)
-<span class="ln">24</span>  app.include_router(instrument_router)
-<span class="ln">25</span>
-<span class="ln">26</span>
-<span class="ln">27</span>  # Lives here rather than in a feature: it checks the app&#x27;s infrastructure,
-<span class="ln">28</span>  # not any business data.
-<span class="ln">29</span>  @app.get(&quot;/health&quot;)
-<span class="ln">30</span>  def health(engine: Annotated[Engine, Depends(get_engine)]) -&gt; dict:
-<span class="ln">31</span>      # A real round trip to Postgres. The process being up doesn&#x27;t mean the
-<span class="ln">32</span>      # DB is reachable, and that is what callers usually need to know.
-<span class="ln">33</span>      try:
-<span class="ln">34</span>          with engine.connect() as conn:
-<span class="ln">35</span>              conn.execute(text(&quot;SELECT 1&quot;))
-<span class="ln">36</span>      except Exception:
-<span class="ln">37</span>          log.exception(&quot;Health check failed&quot;)
-<span class="ln">38</span>          raise HTTPException(status_code=503, detail=&quot;database unavailable&quot;)
-<span class="ln">39</span>      return {&quot;status&quot;: &quot;ok&quot;, &quot;database&quot;: &quot;ok&quot;}</code></pre>
+<pre class="listing"><code><span class="ln"> 1</span>  &quot;&quot;&quot;Entry point: set up logging, create the app, include feature routers, map
+<span class="ln"> 2</span>  domain errors to status codes.
+<span class="ln"> 3</span>
+<span class="ln"> 4</span>  Endpoints are plain `def`. FastAPI runs them in a thread pool, so blocking
+<span class="ln"> 5</span>  DB and file calls don&#x27;t freeze the server.
+<span class="ln"> 6</span>  &quot;&quot;&quot;
+<span class="ln"> 7</span>
+<span class="ln"> 8</span>  import logging
+<span class="ln"> 9</span>  from typing import Annotated
+<span class="ln">10</span>
+<span class="ln">11</span>  from fastapi import Depends, FastAPI, HTTPException, Request
+<span class="ln">12</span>  from fastapi.responses import JSONResponse
+<span class="ln">13</span>  from sqlalchemy import Engine, text
+<span class="ln">14</span>
+<span class="ln">15</span>  from app.core.errors import Conflict, DomainError, InvalidInput, NotFound
+<span class="ln">16</span>  from app.core.logging import setup_logging
+<span class="ln">17</span>  from app.db.engine import get_engine
+<span class="ln">18</span>  from app.instrument.router import router as instrument_router
+<span class="ln">19</span>
+<span class="ln">20</span>  # Also loads settings, so a missing DATABASE_URL stops the app at startup.
+<span class="ln">21</span>  setup_logging()
+<span class="ln">22</span>  log = logging.getLogger(__name__)
+<span class="ln">23</span>
+<span class="ln">24</span>  # No schema work here: Alembic owns the schema. scripts/entrypoint.sh runs
+<span class="ln">25</span>  # `alembic upgrade head` before uvicorn starts.
+<span class="ln">26</span>  app = FastAPI(title=&quot;postgresql_lab&quot;)
+<span class="ln">27</span>  app.include_router(instrument_router)
+<span class="ln">28</span>
+<span class="ln">29</span>  # The one place that turns business errors into status codes. Order matters:
+<span class="ln">30</span>  # the first kind the error is an instance of wins, so list the most specific
+<span class="ln">31</span>  # first if kinds ever subclass each other.
+<span class="ln">32</span>  STATUS_BY_KIND: dict[type[DomainError], int] = {
+<span class="ln">33</span>      NotFound: 404,
+<span class="ln">34</span>      Conflict: 409,
+<span class="ln">35</span>      InvalidInput: 422,
+<span class="ln">36</span>  }
+<span class="ln">37</span>
+<span class="ln">38</span>
+<span class="ln">39</span>  @app.exception_handler(DomainError)
+<span class="ln">40</span>  def domain_error_handler(request: Request, exc: DomainError) -&gt; JSONResponse:
+<span class="ln">41</span>      # A bare DomainError has no kind: still the client&#x27;s fault, so 400, not 500.
+<span class="ln">42</span>      status = next(
+<span class="ln">43</span>          (code for kind, code in STATUS_BY_KIND.items() if isinstance(exc, kind)), 400
+<span class="ln">44</span>      )
+<span class="ln">45</span>      # WARNING, not ERROR: a 4xx is the client&#x27;s problem, not a crash.
+<span class="ln">46</span>      log.warning(
+<span class="ln">47</span>          &quot;%s %s -&gt; %d %s: %s&quot;,
+<span class="ln">48</span>          request.method, request.url.path, status, type(exc).__name__, exc,
+<span class="ln">49</span>      )
+<span class="ln">50</span>      # Same {&quot;detail&quot;: ...} shape as HTTPException, so clients see no change.
+<span class="ln">51</span>      return JSONResponse(status_code=status, content={&quot;detail&quot;: str(exc)})
+<span class="ln">52</span>
+<span class="ln">53</span>
+<span class="ln">54</span>  # Lives here rather than in a feature: it checks the app&#x27;s infrastructure,
+<span class="ln">55</span>  # not any business data.
+<span class="ln">56</span>  @app.get(&quot;/health&quot;)
+<span class="ln">57</span>  def health(engine: Annotated[Engine, Depends(get_engine)]) -&gt; dict:
+<span class="ln">58</span>      # A real round trip to Postgres. The process being up doesn&#x27;t mean the
+<span class="ln">59</span>      # DB is reachable, and that is what callers usually need to know.
+<span class="ln">60</span>      try:
+<span class="ln">61</span>          with engine.connect() as conn:
+<span class="ln">62</span>              conn.execute(text(&quot;SELECT 1&quot;))
+<span class="ln">63</span>      except Exception:
+<span class="ln">64</span>          log.exception(&quot;Health check failed&quot;)
+<span class="ln">65</span>          raise HTTPException(status_code=503, detail=&quot;database unavailable&quot;)
+<span class="ln">66</span>      return {&quot;status&quot;: &quot;ok&quot;, &quot;database&quot;: &quot;ok&quot;}</code></pre>
 <ol class="lines">
-  <li><span class="ln">L13–15</span> Importing the router imports the whole feature (service, repository, models). Nothing connects yet.</li>
-  <li><span class="ln">L18</span> <code>setup_logging()</code> runs at import, before the app exists, so even start-up problems are logged in our format. It also reads settings: a missing <code>DATABASE_URL</code> stops here.</li>
-  <li><span class="ln">L23</span> The one application object: the ASGI callable uvicorn runs (<code>app.main:app</code>).</li>
-  <li><span class="ln">L24</span> Each feature contributes its router; adding a feature adds one line here.</li>
-  <li><span class="ln">L29–30</span> <code>/health</code> lives here because it checks infrastructure, not a feature. It takes the engine through <code>Depends(get_engine)</code>, so a test could override it.</li>
-  <li><span class="ln">L33–38</span> A real round trip (<code>SELECT 1</code>). The only broad <code>except Exception</code> in the code, on purpose: any failure means "not healthy". <code>log.exception</code> keeps the traceback; the client gets 503.</li>
+  <li><span class="ln">L15–18</span> Importing the router imports the whole feature (service, repository, models). Nothing connects yet.</li>
+  <li><span class="ln">L21</span> <code>setup_logging()</code> runs at import, before the app exists, so even start-up problems are logged in our format. It also reads settings: a missing <code>DATABASE_URL</code> stops here.</li>
+  <li><span class="ln">L26</span> The one application object: the ASGI callable uvicorn runs (<code>app.main:app</code>).</li>
+  <li><span class="ln">L27</span> Each feature contributes its router; adding a feature adds one line here.</li>
+  <li><span class="ln">L32–36</span> <strong>The one place that knows status codes</strong> for business errors: kind → status. A dict keeps its order, and the first kind that matches wins.</li>
+  <li><span class="ln">L39–40</span> Registered for <code>DomainError</code>, so FastAPI calls it for every subclass from every feature: it looks handlers up along the exception's class hierarchy. Routers no longer need <code>try/except</code>, and an error from another feature can't slip through as a 500.</li>
+  <li><span class="ln">L42–44</span> <code>isinstance</code> against each kind, with 400 as the fallback for a bare <code>DomainError</code>.</li>
+  <li><span class="ln">L46–49</span> One WARNING line that ties the error to the request (method, path, status, error class). WARNING, not ERROR: a 4xx is expected traffic, and real bugs never get here.</li>
+  <li><span class="ln">L51</span> The same <code>{"detail": ...}</code> body <code>HTTPException</code> produces, so clients see no difference (<a href="layers.html#errors">Error handling</a>).</li>
+  <li><span class="ln">L56–57</span> <code>/health</code> lives here because it checks infrastructure, not a feature. It takes the engine through <code>Depends(get_engine)</code>, so a test could override it.</li>
+  <li><span class="ln">L60–65</span> A real round trip (<code>SELECT 1</code>). The only broad <code>except Exception</code> in the code, on purpose: any failure means "not healthy". <code>log.exception</code> keeps the traceback; the client gets 503. That is an infrastructure status, not a domain error, so <code>HTTPException</code> is right here.</li>
 </ol>
 
 <h2 id="entrypoint">scripts/entrypoint.sh: the container's start command</h2>
@@ -955,7 +1018,7 @@
 <ul>
   <li>Every file has <strong>one job</strong>, stated in its docstring, and imports only from layers below it.</li>
   <li><strong>Shared, expensive objects</strong> (settings, engine) are created lazily once; <strong>per-request objects</strong> (service, connection, transaction) are created per call and released quickly.</li>
-  <li><strong>Errors change type at each boundary</strong>: <code>FileNotFoundError</code>/<code>IntegrityError</code> → domain error (service) → <code>HTTPException</code> (router).</li>
+  <li><strong>Errors change type at each boundary</strong>: <code>FileNotFoundError</code>/<code>IntegrityError</code> → domain error of a kind (service) → status code (the one handler in <code>main.py</code>).</li>
   <li><strong>Everything replaceable is passed in</strong> (engine to the service, connection to the repository, service to the endpoint), which is what makes each level testable on its own.</li>
 </ul>
 <p>Next: <a href="request-lifecycle.html">Request lifecycle</a> follows one request through these files at run time, and <a href="layers.html">Writing each layer</a> turns these patterns into rules for new code.</p>

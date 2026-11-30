@@ -55,7 +55,7 @@
   <li>Writing each layer to the rules in <a href="layers.html">Writing each layer</a>, and red → green at each level (<a href="tdd.html">TDD</a>).</li>
   <li>New techniques: a list response, optional query filters as a Pydantic model, <code>INSERT … ON CONFLICT DO NOTHING</code>, <code>Decimal</code> money, a cross-feature read.</li>
 </ul></div>
-<div class="note">The price feature isn't in the repository; this page is the recipe for building it. Follow along on a branch and you will end up with exactly this code and a green suite of 49 tests. Here it was built in a scratch worktree and then thrown away.</div>
+<div class="note">The price feature isn't in the repository; this page is the recipe for building it. Follow along on a branch and you will end up with exactly this code and a green suite of 57 tests. Here it was built in a scratch worktree and then thrown away.</div>
 
 <h2>Step 0: design the contract</h2>
 <p>Before any code, answer the questions that decide the shape of everything else:</p>
@@ -439,14 +439,17 @@ E   ModuleNotFoundError: No module named 'app.price.schemas'</code></pre>
 E   ModuleNotFoundError: No module named 'app.price.router'</code></pre>
 <p>To make them pass we need the domain error, a router, and a service class with the right method names. The service's bodies can wait: the API tests never call the real one.</p>
 <p class="file"><code>app/price/errors.py</code></p>
-<pre class="listing"><code><span class="ln">1</span>  &quot;&quot;&quot;Domain exceptions for the price feature. No HTTP here: the router maps them.&quot;&quot;&quot;
-<span class="ln">2</span>
-<span class="ln">3</span>
-<span class="ln">4</span>  class UnknownInstrument(Exception):
-<span class="ln">5</span>      def __init__(self, source: str, isin: str):
-<span class="ln">6</span>          super().__init__(f&quot;Unknown instrument: source={source} isin={isin}&quot;)
-<span class="ln">7</span>          self.source = source
-<span class="ln">8</span>          self.isin = isin</code></pre>
+<pre class="listing"><code><span class="ln"> 1</span>  &quot;&quot;&quot;Domain exceptions for the price feature. No HTTP here: each subclasses a
+<span class="ln"> 2</span>  kind from app/core/errors.py, and the handler in app/main.py maps the kind.&quot;&quot;&quot;
+<span class="ln"> 3</span>
+<span class="ln"> 4</span>  from app.core.errors import NotFound
+<span class="ln"> 5</span>
+<span class="ln"> 6</span>
+<span class="ln"> 7</span>  class UnknownInstrument(NotFound):
+<span class="ln"> 8</span>      def __init__(self, source: str, isin: str):
+<span class="ln"> 9</span>          super().__init__(f&quot;Unknown instrument: source={source} isin={isin}&quot;)
+<span class="ln">10</span>          self.source = source
+<span class="ln">11</span>          self.isin = isin</code></pre>
 <pre><code># app/price/service.py, for now
 class PriceService:
     def __init__(self, engine: Engine):
@@ -458,60 +461,56 @@ class PriceService:
     def list_prices(self, source: str, isin: str, filters: PriceFilter) -&gt; list[StoredPrice]:
         raise NotImplementedError</code></pre>
 <p class="file"><code>app/price/router.py</code></p>
-<pre class="listing"><code><span class="ln"> 1</span>  &quot;&quot;&quot;HTTP only: parse the request, call the service, map domain errors to
-<span class="ln"> 2</span>  status codes.&quot;&quot;&quot;
+<pre class="listing"><code><span class="ln"> 1</span>  &quot;&quot;&quot;HTTP only: parse the request, call the service, return the result. Domain
+<span class="ln"> 2</span>  errors propagate to the handler in app/main.py.&quot;&quot;&quot;
 <span class="ln"> 3</span>
 <span class="ln"> 4</span>  from typing import Annotated
 <span class="ln"> 5</span>
-<span class="ln"> 6</span>  from fastapi import APIRouter, Depends, HTTPException, Query, status
+<span class="ln"> 6</span>  from fastapi import APIRouter, Depends, Query, status
 <span class="ln"> 7</span>
 <span class="ln"> 8</span>  from app.db.engine import get_engine
-<span class="ln"> 9</span>  from app.price.errors import UnknownInstrument
-<span class="ln">10</span>  from app.price.schemas import PriceBatch, PriceBatchResult, PriceFilter, StoredPrice
-<span class="ln">11</span>  from app.price.service import PriceService
-<span class="ln">12</span>
-<span class="ln">13</span>  router = APIRouter(prefix=&quot;/prices&quot;, tags=[&quot;price&quot;])
+<span class="ln"> 9</span>  from app.price.schemas import PriceBatch, PriceBatchResult, PriceFilter, StoredPrice
+<span class="ln">10</span>  from app.price.service import PriceService
+<span class="ln">11</span>
+<span class="ln">12</span>  router = APIRouter(prefix=&quot;/prices&quot;, tags=[&quot;price&quot;])
+<span class="ln">13</span>
 <span class="ln">14</span>
-<span class="ln">15</span>
-<span class="ln">16</span>  def get_price_service() -&gt; PriceService:
-<span class="ln">17</span>      return PriceService(get_engine())
+<span class="ln">15</span>  def get_price_service() -&gt; PriceService:
+<span class="ln">16</span>      return PriceService(get_engine())
+<span class="ln">17</span>
 <span class="ln">18</span>
-<span class="ln">19</span>
-<span class="ln">20</span>  PriceServiceDep = Annotated[PriceService, Depends(get_price_service)]
+<span class="ln">19</span>  PriceServiceDep = Annotated[PriceService, Depends(get_price_service)]
+<span class="ln">20</span>
 <span class="ln">21</span>
-<span class="ln">22</span>
-<span class="ln">23</span>  @router.post(&quot;&quot;, status_code=status.HTTP_201_CREATED, response_model=PriceBatchResult)
-<span class="ln">24</span>  def add_prices(batch: PriceBatch, service: PriceServiceDep) -&gt; PriceBatchResult:
-<span class="ln">25</span>      # 201: rows were created. Rows that already existed are reported as
-<span class="ln">26</span>      # skipped in the body, not treated as an error.
-<span class="ln">27</span>      return service.add_prices(batch)
+<span class="ln">22</span>  @router.post(&quot;&quot;, status_code=status.HTTP_201_CREATED, response_model=PriceBatchResult)
+<span class="ln">23</span>  def add_prices(batch: PriceBatch, service: PriceServiceDep) -&gt; PriceBatchResult:
+<span class="ln">24</span>      # 201: rows were created. Rows that already existed are reported as
+<span class="ln">25</span>      # skipped in the body, not treated as an error.
+<span class="ln">26</span>      return service.add_prices(batch)
+<span class="ln">27</span>
 <span class="ln">28</span>
-<span class="ln">29</span>
-<span class="ln">30</span>  @router.get(&quot;/{source}/{isin}&quot;, response_model=list[StoredPrice])
-<span class="ln">31</span>  def list_prices(
-<span class="ln">32</span>      source: str,
-<span class="ln">33</span>      isin: str,
-<span class="ln">34</span>      # A Pydantic model read from the query string (?from_date=&amp;to_date=&amp;limit=).
-<span class="ln">35</span>      filters: Annotated[PriceFilter, Query()],
-<span class="ln">36</span>      service: PriceServiceDep,
-<span class="ln">37</span>  ) -&gt; list[StoredPrice]:
-<span class="ln">38</span>      try:
-<span class="ln">39</span>          return service.list_prices(source, isin, filters)
-<span class="ln">40</span>      except UnknownInstrument as exc:
-<span class="ln">41</span>          raise HTTPException(status_code=404, detail=str(exc))</code></pre>
+<span class="ln">29</span>  @router.get(&quot;/{source}/{isin}&quot;, response_model=list[StoredPrice])
+<span class="ln">30</span>  def list_prices(
+<span class="ln">31</span>      source: str,
+<span class="ln">32</span>      isin: str,
+<span class="ln">33</span>      # A Pydantic model read from the query string (?from_date=&amp;to_date=&amp;limit=).
+<span class="ln">34</span>      filters: Annotated[PriceFilter, Query()],
+<span class="ln">35</span>      service: PriceServiceDep,
+<span class="ln">36</span>  ) -&gt; list[StoredPrice]:
+<span class="ln">37</span>      return service.list_prices(source, isin, filters)</code></pre>
 <p>And one line each in <code>app/main.py</code>:</p>
 <pre><code>from app.price.router import router as price_router
 ...
 app.include_router(price_router)</code></pre>
 <pre><code>$ .venv/bin/pytest tests/api
-14 passed</code></pre>
+22 passed</code></pre>
 <ul>
   <li><strong><code>prefix="/prices"</code></strong> on the router and <code>@router.post("")</code>: the URL is exactly <code>/prices</code> (a <code>"/"</code> would make it <code>/prices/</code>, and <code>/prices</code> would get a 307 redirect).</li>
   <li><strong><code>status_code=201</code></strong>: this endpoint creates rows.</li>
   <li><strong><code>Annotated[PriceFilter, Query()]</code></strong>: a Pydantic model whose fields are query parameters (supported since FastAPI 0.115). Its <code>model_validator</code> produces the 422 for a reversed range before the service is called.</li>
   <li><strong><code>PriceServiceDep</code></strong>: the <a href="dependency-injection.html">Annotated alias</a>, since two endpoints use it.</li>
   <li><strong><code>response_model=list[StoredPrice]</code></strong>: a list response is just a list type.</li>
-  <li>The router has no <code>try</code> around <code>add_prices</code>: that service method raises no domain errors.</li>
+  <li><strong>No <code>try/except</code> in the router.</strong> <code>UnknownInstrument</code> subclasses <code>NotFound</code> from <code>app/core/errors.py</code>, so the one exception handler in <code>app/main.py</code> turns it into a 404 with <code>{"detail": ...}</code>. The API test for the 404 passes as soon as the error has the right kind; the router never names it (<a href="layers.html#errors">Error handling</a>).</li>
 </ul>
 
 <h2>Step 5: the real behaviour, test first</h2>
@@ -728,7 +727,7 @@ E       AttributeError: 'PriceService' object has no attribute 'add_price_rows'
 <span class="ln">56</span>              )
 <span class="ln">57</span>          return [StoredPrice(**row) for row in rows]</code></pre>
 <pre><code>$ .venv/bin/pytest
-49 passed</code></pre>
+57 passed</code></pre>
 <ul>
   <li><strong>Two methods for one write</strong>, as for ingest. <code>add_prices</code> is the outer method: it owns the transaction (the whole batch or nothing). <code>add_price_rows</code> is the inner one: it takes the caller's <code>Connection</code> and never commits, so a bigger action (say, a file loader that also creates instruments) can include it in its own transaction. The last test proves it: the caller rolls back and nothing is left. No savepoint here, because <code>ON CONFLICT DO NOTHING</code> leaves no expected error to recover from. The rule and the reasons: <a href="layers.html#transactions">Who owns the transaction</a>.</li>
   <li><strong>Skipped rows are a warning, not an error</strong>: the request succeeded, and someone reading logs will want to know a vendor resent data.</li>
@@ -788,14 +787,14 @@ docs: price feature</code></pre></li>
   <tr><td><code>app/db/models/price.py</code>, <code>__init__.py</code></td><td>new, +1 import</td><td>One module per domain; guard test</td></tr>
   <tr><td><code>alembic/versions/…_create_price.py</code></td><td>new (generated, reviewed)</td><td>Autogenerate, review, up/down/check</td></tr>
   <tr><td><code>app/price/schemas.py</code></td><td>new</td><td>Separate in/out models; constraints in types</td></tr>
-  <tr><td><code>app/price/errors.py</code></td><td>new</td><td>Domain errors with messages, no HTTP</td></tr>
+  <tr><td><code>app/price/errors.py</code></td><td>new</td><td>Domain errors: a kind from <code>app/core/errors.py</code>, a message, no HTTP</td></tr>
   <tr><td><code>app/price/repository.py</code></td><td>new</td><td>Connection in, rows out, no commit</td></tr>
   <tr><td><code>app/price/service.py</code></td><td>new</td><td>Owns the transaction; raises domain errors; logs</td></tr>
-  <tr><td><code>app/price/router.py</code>, <code>app/main.py</code></td><td>new, +2 lines</td><td>Thin endpoints, DI, error mapping</td></tr>
+  <tr><td><code>app/price/router.py</code>, <code>app/main.py</code></td><td>new, +2 lines</td><td>Thin endpoints and DI; no error mapping (the handler owns it)</td></tr>
   <tr><td><code>tests/{unit,api,integration}/price/</code></td><td>new: 20 tests</td><td>Each behaviour at the lowest level that can express it</td></tr>
   <tr><td><code>docs/erd.mmd</code>, <code>docs/assets/erd.js</code></td><td>regenerated</td><td><code>make docs</code></td></tr>
 </table>
-<p>Nothing in <code>app/instrument/</code>, <code>app/core/</code> or <code>alembic/env.py</code> had to change: the structure absorbed a new feature by addition. That is the property to protect. For smaller changes (one more endpoint, a column, a setting, an error handler) see <a href="recipes.html">Recipes</a>.</p>
+<p>Nothing in <code>app/instrument/</code>, <code>app/core/</code> or <code>alembic/env.py</code> had to change: the structure absorbed a new feature by addition. That is the property to protect. For smaller changes (one more endpoint, a column, a setting, a middleware) see <a href="recipes.html">Recipes</a>.</p>
 
       <footer class="pager">
         <a href="recipes.html">← Recipes</a>

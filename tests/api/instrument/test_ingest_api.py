@@ -35,13 +35,17 @@ def test_missing_file_is_404(client, fake_service):
 
 
 def test_duplicate_is_409(client, fake_service):
-    fake_service.error = DuplicateInstrument("duplicate key value violates unique constraint")
+    fake_service.error = DuplicateInstrument(
+        "Instrument already exists for this source: source=VENDOR_A"
+    )
 
     response = client.post("/ingest", json=BODY)
 
     assert response.status_code == 409
-    # The service's message is passed through, so the client sees which key clashed.
-    assert response.json() == {"detail": "duplicate key value violates unique constraint"}
+    # The domain error's message is the detail, unchanged.
+    assert response.json() == {
+        "detail": "Instrument already exists for this source: source=VENDOR_A"
+    }
 
 
 @pytest.mark.parametrize("missing", ["file_path", "source"])

@@ -40,8 +40,13 @@ def test_second_ingest_same_source_is_rejected_and_rolled_back(
 ):
     service.ingest_file(fixture_file("instrument/valid.jsonl"), "VENDOR_A")
 
-    with pytest.raises(DuplicateInstrument, match="uq_instrument_source_isin_source"):
+    with pytest.raises(DuplicateInstrument) as excinfo:
         service.ingest_file(fixture_file("instrument/valid.jsonl"), "VENDOR_A")
+
+    # The client-facing message is clean; the raw Postgres error (constraint
+    # name, SQL DETAIL) stays only in the chained cause, for logs.
+    assert str(excinfo.value) == "Instrument already exists for this source: source=VENDOR_A"
+    assert "uq_instrument_source_isin_source" in str(excinfo.value.__cause__)
 
     # Still exactly 10: the failed batch left nothing behind.
     assert count_rows(clean_engine) == 10

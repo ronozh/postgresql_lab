@@ -83,13 +83,13 @@
   <dd>The router declares what it needs (<code>Depends(get_instrument_service)</code>); FastAPI calls the provider per request. Tests replace the provider through <code>app.dependency_overrides</code>.</dd>
 
   <dt>Domain error</dt>
-  <dd>An exception that describes a business situation (<code>DuplicateInstrument</code>), raised by the service and translated to HTTP only by the router.</dd>
+  <dd>An exception that describes a business situation (<code>DuplicateInstrument</code>), raised by the service. It subclasses a <em>kind</em> from <code>app/core/errors.py</code> (<code>NotFound</code>, <code>Conflict</code>, <code>InvalidInput</code>), and the one exception handler in <code>app/main.py</code> turns the kind into a status code. See <a href="layers.html#errors">Error handling</a>.</dd>
 
   <dt>Event loop</dt>
   <dd>The single thread in a uvicorn process that switches between waiting tasks. <code>async def</code> code runs on it and must never block. See <a href="uvicorn.html">uvicorn and ASGI</a>.</dd>
 
   <dt>Exception handler</dt>
-  <dd>A function registered with <code>@app.exception_handler(ExcClass)</code> that turns an exception type into a response everywhere. See <a href="fastapi.html">FastAPI</a> and the <a href="recipes.html#handler">recipe</a>.</dd>
+  <dd>A function registered with <code>@app.exception_handler(ExcClass)</code> that turns an exception type, and its subclasses, into a response everywhere. This app has one, for <code>DomainError</code>. See <a href="layers.html#errors">Error handling</a> and <a href="fastapi.html">FastAPI</a>.</dd>
 
   <dt>executemany</dt>
   <dd>One statement sent with many parameter sets; how a list of dicts passed to <code>conn.execute(insert(...), values)</code> is sent.</dd>

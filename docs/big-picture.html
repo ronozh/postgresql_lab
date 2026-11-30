@@ -144,8 +144,8 @@
       <text class="d-m" x="600" y="333">422 if invalid:</text>
       <text class="d-m" x="600" y="347">your code never runs</text>
       <text class="d-m" x="600" y="465">domain errors</text>
-      <text class="d-m" x="600" y="479">go up, router maps</text>
-      <text class="d-m" x="600" y="493">them to status codes</text>
+      <text class="d-m" x="600" y="479">go up; one handler maps</text>
+      <text class="d-m" x="600" y="493">their kind to a status</text>
     </svg>
   </div>
   <figcaption>The request goes down the left arrows, the response comes back up the right. The framework (grey bands) does everything generic; you write only the three accented boxes, plus the schemas and tables they use.</figcaption>
@@ -157,7 +157,7 @@
   <tr><td>Middleware</td><td>Code that wraps <em>every</em> request: turn crashes into 500s, add headers, time requests, attach request ids.</td><td>Starlette (built-ins); you (custom)</td><td><a href="middleware.html">Middleware</a></td></tr>
   <tr><td>Routing</td><td>Pick the one function for this method and path; 404 or 405 if none.</td><td>Starlette, configured by FastAPI decorators</td><td><a href="fastapi.html">FastAPI</a></td></tr>
   <tr><td>Validate + inject</td><td>Turn path, query and body into typed Python arguments (or 422); call the dependency functions the endpoint asked for.</td><td>FastAPI + Pydantic</td><td><a href="pydantic.html">Pydantic</a>, <a href="dependency-injection.html">DI</a></td></tr>
-  <tr><td>Endpoint</td><td>Translate HTTP to a service call and domain errors to status codes. Nothing else.</td><td>you: <code>router.py</code></td><td><a href="layers.html">Writing each layer</a></td></tr>
+  <tr><td>Endpoint</td><td>Translate HTTP to a service call and return the result. Nothing else.</td><td>you: <code>router.py</code></td><td><a href="layers.html">Writing each layer</a></td></tr>
   <tr><td>Service</td><td>The business flow. Decides what happens and in which transaction.</td><td>you: <code>service.py</code></td><td><a href="layers.html">Writing each layer</a></td></tr>
   <tr><td>Repository</td><td>Run SQL statements on the connection it is given. Never commits.</td><td>you: <code>repository.py</code></td><td><a href="sqlalchemy.html">SQLAlchemy</a></td></tr>
   <tr><td>Database</td><td>Connection pool, driver, the database itself: constraints, transactions, storage.</td><td>SQLAlchemy, psycopg, PostgreSQL</td><td><a href="sqlalchemy.html">SQLAlchemy</a>, <a href="data-model.html">Data model</a></td></tr>
@@ -226,8 +226,8 @@ def ingest(
 <h2>How errors travel</h2>
 <ol>
   <li><strong>Invalid input</strong> never reaches your code: FastAPI answers <strong>422</strong> with the validation details.</li>
-  <li><strong>Business problems</strong> (file missing, duplicate, not found) are raised by the service as <strong>domain errors</strong> (<code>app/&lt;feature&gt;/errors.py</code>). They say what went wrong in business terms, with no HTTP in them.</li>
-  <li>The <strong>router</strong> catches them and raises <code>HTTPException</code> with the right status (404, 409). FastAPI turns that into <code>{"detail": ...}</code>.</li>
+  <li><strong>Business problems</strong> (file missing, duplicate, not found) are raised by the service as <strong>domain errors</strong> (<code>app/&lt;feature&gt;/errors.py</code>). They say what went wrong in business terms, with no HTTP in them, and each declares a <strong>kind</strong> (<code>NotFound</code>, <code>Conflict</code>, <code>InvalidInput</code> from <code>app/core/errors.py</code>).</li>
+  <li>The router doesn't catch them. <strong>One exception handler</strong> in <code>app/main.py</code> maps the kind to a status (404, 409, 422) and sends <code>{"detail": ...}</code> (<a href="layers.html#errors">Error handling</a>).</li>
   <li><strong>Anything unexpected</strong> (a bug, the database down) is not caught: the outermost middleware answers <strong>500</strong> and the traceback is logged.</li>
 </ol>
 <p>So each layer only handles what it understands. <a href="layers.html">Writing each layer</a> has the rules; <a href="request-lifecycle.html">Request lifecycle</a> traces the ingest request step by step.</p>

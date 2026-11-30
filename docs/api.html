@@ -64,7 +64,7 @@
   <tr><th>Status</th><th>When</th><th>Body</th></tr>
   <tr><td>200</td><td>All valid rows inserted</td><td><code>{"lines_read": 10, "rows_inserted": 10, "lines_failed": 0}</code></td></tr>
   <tr><td>404</td><td>No such file</td><td><code>{"detail": "File not found: /data/nope.jsonl"}</code></td></tr>
-  <tr><td>409</td><td>An <code>(isin, source)</code> already exists; nothing inserted</td><td><code>{"detail": "duplicate key value violates unique constraint \"uq_instrument_source_isin_source\"\nDETAIL:  Key (isin, source)=(AU0000ACGB01, VENDOR_A) already exists."}</code></td></tr>
+  <tr><td>409</td><td>An <code>(isin, source)</code> already exists; nothing inserted</td><td><code>{"detail": "Instrument already exists for this source: source=VENDOR_A"}</code> (the database's own message, with the clashing key, is in the log only)</td></tr>
   <tr><td>422</td><td>A field is missing or not a string</td><td><code>{"detail": [{"type": "missing", "loc": ["body", "source"], "msg": "Field required", ...}]}</code></td></tr>
 </table>
 <p><code>lines_read</code> counts non-blank lines; <code>lines_failed</code> counts those skipped (invalid JSON, not an object, missing or empty <code>isin</code>); <code>rows_inserted</code> = <code>lines_read − lines_failed</code> on success.</p>

@@ -87,8 +87,12 @@ class InstrumentService:
             if getattr(exc.orig, "sqlstate", None) != UNIQUE_VIOLATION:
                 raise
             # Only the savepoint is rolled back; the caller decides the rest.
+            # The raw Postgres text (constraint name, SQL DETAIL) goes to the
+            # log only: the error's message is what clients see.
             log.error("Duplicate instrument, savepoint rolled back: %s", exc.orig)
-            raise DuplicateInstrument(str(exc.orig)) from exc
+            raise DuplicateInstrument(
+                f"Instrument already exists for this source: source={source}"
+            ) from exc
 
     def get_instrument(self, source: str, isin: str) -> StoredInstrument:
         """Raises InstrumentNotFound if there is no row for (source, isin)."""

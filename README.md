@@ -68,14 +68,19 @@ curl -s localhost:8000/instruments/VENDOR_B/AU0000ACGB03
 
 ```bash
 # same request again
-# HTTP 409 {"detail":"duplicate key value violates unique constraint \"uq_instrument_source_isin_source\"
-#           DETAIL:  Key (isin, source)=(AU0000ACGB01, VENDOR_A) already exists."}
+# HTTP 409 {"detail":"Instrument already exists for this source: source=VENDOR_A"}
+
+docker compose logs api   # the raw Postgres error is in the log, not the response:
+# ERROR app.instrument.service: Duplicate instrument, savepoint rolled back: duplicate key value
+#   violates unique constraint "uq_instrument_source_isin_source"
+#   DETAIL:  Key (isin, source)=(AU0000ACGB01, VENDOR_A) already exists.
 ```
 
 - The table allows one row per `(isin, source)`. All 10 pairs already exist,
   so the first row of the new batch violates the unique constraint.
 - Postgres stops at the first violation and fails the transaction. It
-  reports only the first clashing key.
+  reports only the first clashing key, and that goes to the log: the client
+  gets a clean message, never raw database text (constraint names, SQL).
 - The whole batch is one transaction (`engine.begin()` in the service), so
   it all rolls back: the table still has exactly 10 rows.
 - Identity values used by the failed insert are not given back (sequences
@@ -109,8 +114,8 @@ Troubleshooting.
 
 ```
 app/
-  main.py              create the app, include routers, /health
-  core/                config, logging
+  main.py              create the app, include routers, the domain-error handler, /health
+  core/                config, logging, errors (the error kinds)
   db/                  base.py (Base + naming convention), engine.py, models/ (every table)
   instrument/          schemas, router, service, repository, reader, errors
 alembic/               env.py (one `import app.db.models`) + versions/
@@ -132,9 +137,13 @@ Why this shape:
   schema, and Alembic and the ER diagram need just one import.
   `tests/unit/test_db_models.py` fails if a module isn't imported there or a
   table is defined anywhere else.
-- **Router: HTTP only.** It knows status codes and Pydantic schemas, nothing
-  about SQL. It maps domain errors to HTTP: `InputFileNotFound` → 404,
-  `DuplicateInstrument` → 409, `InstrumentNotFound` → 404.
+- **Router: HTTP only.** It knows routes and Pydantic schemas, nothing about
+  SQL, and has no `try/except` for domain errors. Each domain error subclasses
+  a kind from `app/core/errors.py` (`NotFound`, `Conflict`, `InvalidInput`),
+  and one exception handler in `app/main.py` maps kinds to status codes:
+  `InputFileNotFound` → 404, `DuplicateInstrument` → 409,
+  `InstrumentNotFound` → 404. A router that forgot another feature's error
+  would otherwise turn it into a 500.
 - **Service: business flow and the transaction boundary.** Each write has an
   outer method that owns `with engine.begin() as conn:` (one business action =
   one transaction) and an inner method that takes the caller's `Connection` and
@@ -309,15 +318,20 @@ uv pip install -r requirements-dev.txt
   duplicates); the ER diagram is in sync with the models and renders types
   correctly; every table lives in `app/db/models/` and the package imports
   every model module. No DB, no app.
-- **api** (7): FastAPI `TestClient` with the service replaced by a fake
+- **api** (15): FastAPI `TestClient` with the service replaced by a fake
   through `dependency_overrides`. Checks status codes, bodies and the
   arguments passed to the service: `POST /ingest` (200, 404, 409, 422) and
-  `GET /instruments/{source}/{isin}` (200, 404). No DB.
-- **integration** (9): one `postgres:16` container per session
+  `GET /instruments/{source}/{isin}` (200, 404). `test_error_handlers.py`
+  checks the domain-error handler: each kind's status, the fallback 400, the
+  `{"detail": ...}` shape, and that a crash's text never reaches the client.
+  No DB.
+- **integration** (12): one `postgres:16` container per session
   (testcontainers). `alembic upgrade head` runs against it, tables are
   truncated before each test, and the real service is used: ingest → 10
   rows; again → `DuplicateInstrument` and still 10 rows; other source → 20
   rows; a duplicate inside one file inserts nothing; bad lines are skipped
   while good rows go in; reading one row back, and `InstrumentNotFound` for an
-  unknown ISIN or another source. Plus a test that runs `downgrade base` and then
-  `upgrade head`.
+  unknown ISIN or another source; the duplicate's client message holds no raw
+  database text. The inner service methods join a caller's transaction: its
+  rollback undoes them, and a duplicate leaves it usable (savepoint). Plus a
+  test that runs `downgrade base` and then `upgrade head`.

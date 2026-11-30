@@ -1,17 +1,15 @@
-"""HTTP only: parse the request, call the service, map domain errors to
-status codes. Nothing here knows about SQL or files.
+"""HTTP only: parse the request, call the service, return the result.
+
+No try/except for domain errors: they propagate to the one handler in
+app/main.py, which owns the status codes. Nothing here knows about SQL or
+files.
 """
 
 from typing import Annotated
 
-from fastapi import APIRouter, Depends, HTTPException
+from fastapi import APIRouter, Depends
 
 from app.db.engine import get_engine
-from app.instrument.errors import (
-    DuplicateInstrument,
-    InputFileNotFound,
-    InstrumentNotFound,
-)
 from app.instrument.schemas import IngestRequest, IngestResult, StoredInstrument
 from app.instrument.service import InstrumentService
 
@@ -30,14 +28,7 @@ def ingest(
     req: IngestRequest,
     service: Annotated[InstrumentService, Depends(get_instrument_service)],
 ) -> IngestResult:
-    try:
-        return service.ingest_file(req.file_path, req.source)
-    except InputFileNotFound as exc:
-        raise HTTPException(status_code=404, detail=str(exc))
-    except DuplicateInstrument as exc:
-        # 409 Conflict: the request is valid, but it clashes with data
-        # already stored.
-        raise HTTPException(status_code=409, detail=str(exc))
+    return service.ingest_file(req.file_path, req.source)
 
 
 @router.get("/instruments/{source}/{isin}", response_model=StoredInstrument)
@@ -46,7 +37,4 @@ def get_instrument(
     isin: str,
     service: Annotated[InstrumentService, Depends(get_instrument_service)],
 ) -> StoredInstrument:
-    try:
-        return service.get_instrument(source, isin)
-    except InstrumentNotFound as exc:
-        raise HTTPException(status_code=404, detail=str(exc))
+    return service.get_instrument(source, isin)

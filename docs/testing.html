@@ -46,18 +46,18 @@
     </nav>
     <main>
 <h1>Testing</h1>
-<p class="lead">Three levels, from fast and narrow to slower and real. 29 tests in total, about 3 seconds including a PostgreSQL container.</p>
+<p class="lead">Three levels, from fast and narrow to slower and real. 37 tests in total, about 3 seconds including a PostgreSQL container.</p>
 <p class="background"><strong>Background:</strong> <a href="dependency-injection.html#overrides">Dependency injection</a> explains the overrides the API tests rely on. The <a href="tutorial.html">tutorial</a> writes a full set of tests, at all three levels, for a second feature.</p>
 
 <h2>The three levels</h2>
 <table>
   <tr><th>Level</th><th>What it uses</th><th>What belongs here</th><th>Today</th></tr>
   <tr><td><code>tests/unit/</code><br/>marker <code>unit</code></td><td>Plain Python. No DB, no HTTP, no app.</td><td>Pure logic: parsing, calculations, generators, structure guards. <code>read_jsonl()</code> on fixture files; the ER diagram sync and rendering; every table living in <code>app/db/models/</code>.</td><td>10</td></tr>
-  <tr><td><code>tests/api/</code><br/>marker <code>api</code></td><td>FastAPI <code>TestClient</code> with the service replaced by a fake. No DB.</td><td>The HTTP contract: routes, validation (422), status codes, response bodies, which arguments reach the service.</td><td>7</td></tr>
+  <tr><td><code>tests/api/</code><br/>marker <code>api</code></td><td>FastAPI <code>TestClient</code> with the service replaced by a fake. No DB.</td><td>The HTTP contract: routes, validation (422), status codes, response bodies, which arguments reach the service; the domain-error handler.</td><td>15</td></tr>
   <tr><td><code>tests/integration/</code><br/>marker <code>integration</code></td><td>Real PostgreSQL 16 in a container, schema built by the migrations, real service and repository.</td><td>Anything the database decides: inserts, unique keys, rollbacks, savepoints and shared transactions, JSONB round trips, queries, migrations up and down.</td><td>12</td></tr>
 </table>
 <p>Rule of thumb: test each behaviour at the <strong>lowest level that can express it</strong>. A parsing rule is a unit test; a status code is an API test; "the second ingest rolls back" needs the real database.</p>
-<p>Each level is split by feature (<code>tests/unit/instrument/</code> …), with data files in <code>tests/fixtures/instrument/</code>. Cross-cutting tests (<code>unit/test_erd.py</code>, <code>unit/test_db_models.py</code>, <code>integration/test_migrations.py</code>) sit directly in the level folder.</p>
+<p>Each level is split by feature (<code>tests/unit/instrument/</code> …), with data files in <code>tests/fixtures/instrument/</code>. Cross-cutting tests (<code>unit/test_erd.py</code>, <code>unit/test_db_models.py</code>, <code>api/test_error_handlers.py</code>, <code>integration/test_migrations.py</code>) sit directly in the level folder.</p>
 
 <h2>Fixtures</h2>
 <table>

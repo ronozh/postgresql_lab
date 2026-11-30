@@ -6,11 +6,19 @@ Learning project: ingest vendor instrument files (JSONL) into PostgreSQL. Keep i
 Python 3.12, FastAPI (sync `def` endpoints), SQLAlchemy 2.0 (declarative models, Core-style statements; no ORM Session), psycopg 3, PostgreSQL 16, Alembic, pydantic-settings, Docker Compose, pytest + testcontainers.
 
 ## Structure
-- app/core/: config, logging. Imports nothing from features.
+- app/core/: config, logging, errors (error kinds). Imports nothing from features.
 - app/db/: base.py (Base + naming convention), engine.py (get_engine), models/ (all tables, one file per domain; models/__init__.py imports them all). Imports nothing from features.
 - app/<feature>/: schemas, router, service, repository, reader, errors. Flat; split a file into a same-named subfolder only when it outgrows one file (e.g. reader.py -> parsers/ with one parser per vendor).
 - Flow: router (HTTP only) -> service (business flow, owns the transaction) -> repository (SQL only, takes a Connection, never commits).
-- Service raises domain errors; router maps them to HTTP status codes. Router gets the service via Depends.
+- Router gets the service via Depends.
+
+## Errors
+- Every business error subclasses a kind from app/core/errors.py (DomainError; NotFound, Conflict, InvalidInput). Feature errors live in that feature's errors.py.
+- Routers contain no try/except for domain errors. The single exception handler in app/main.py owns the status codes (STATUS_BY_KIND).
+- Services never import HTTP/FastAPI. The service still translates technical errors (e.g. IntegrityError + SQLSTATE) into domain errors.
+- Never expose raw DB messages to clients: domain error messages are client-facing; raw text goes to the log.
+- Add a new kind to app/core/errors.py only for a genuinely new HTTP category (with its status in STATUS_BY_KIND and a test).
+- Status codes: 404 = the URL addresses something that doesn't exist; 422 = body is well-formed but breaks a rule or refers to missing data (e.g. a price for an unknown ISIN); 409 = clashes with existing data (duplicate, file already loaded); 500 is never returned on purpose. Known exception: POST /ingest answers 404 for a missing file (kept for compatibility).
 
 ## Growth rules
 - New table: add it to app/db/models/<domain>.py, import it in models/__init__.py, then migrate.
