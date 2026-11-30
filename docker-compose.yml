@@ -48,5 +48,13 @@ services:
         # runs first could race Postgres startup.
         condition: service_healthy
 
+  web:
+    # The React page behind nginx, which also forwards /ingest to the api.
+    build: ./web
+    ports:
+      - "8088:80"
+    depends_on:
+      - api
+
 volumes:
   pgdata:

@@ -1,0 +1,100 @@
+{"isin": "AU00BD000011", "name": "BOND 3.25% 2028-03", "currency": "AUD", "coupon_rate": 3.25, "maturity_date": "2028-03-15", "issuer": "New South Wales Treasury Corp"}
+{"isin": "AU00BD000021", "name": "BOND 4.25% 2029-11", "currency": "AUD", "coupon_rate": 4.25, "maturity_date": "2029-11-15", "issuer": "Treasury Corp of Victoria"}
+{"isin": "AU00BD000031", "name": "BOND 0.50% 2030-02", "currency": "AUD", "coupon_rate": 0.5, "maturity_date": "2030-02-15", "issuer": "Queensland Treasury Corp"}
+{"isin": "AU00BD000041", "name": "BOND 1.00% 2031-06", "currency": "AUD", "coupon_rate": 1.0, "maturity_date": "2031-06-15", "issuer": "Western Australian Treasury Corp"}
+{"isin": "AU00BD000051", "name": "BOND 0.50% 2032-09", "currency": "AUD", "coupon_rate": 0.5, "maturity_date": "2032-09-15", "issuer": "Commonwealth of Australia"}
+{"isin": "AU00BD000061", "name": "BOND 2.25% 2033-01", "currency": "AUD", "coupon_rate": 2.25, "maturity_date": "2033-01-15", "issuer": "New South Wales Treasury Corp"}
+{"isin": "AU00BD000071", "name": "BOND 1.00% 2034-07", "currency": "AUD", "coupon_rate": 1.0, "maturity_date": "2034-07-15", "issuer": "Treasury Corp of Victoria"}
+{"isin": "AU00BD000081", "name": "BOND 4.25% 2035-02", "currency": "AUD", "coupon_rate": 4.25, "maturity_date": "2035-02-15", "issuer": "Queensland Treasury Corp"}
+{"isin": "AU00BD000091", "name": "BOND 2.25% 2036-02", "currency": "AUD", "coupon_rate": 2.25, "maturity_date": "2036-02-15", "issuer": "Western Australian Treasury Corp"}
+{"isin": "AU00BD000101", "name": "BOND 4.25% 2037-01", "currency": "AUD", "coupon_rate": 4.25, "maturity_date": "2037-01-15", "issuer": "Commonwealth of Australia"}
+{"isin": "AU00BD000111", "name": "BOND 1.00% 2038-04", "currency": "AUD", "coupon_rate": 1.0, "maturity_date": "2038-04-15", "issuer": "New South Wales Treasury Corp"}
+{"isin": "AU00BD000121", "name": "BOND 0.50% 2039-10", "currency": "AUD", "coupon_rate": 0.5, "maturity_date": "2039-10-15", "issuer": "Treasury Corp of Victoria"}
+{"isin": "AU00BD000131", "name": "BOND 4.25% 2040-01", "currency": "AUD", "coupon_rate": 4.25, "maturity_date": "2040-01-15", "issuer": "Queensland Treasury Corp"}
+{"isin": "AU00BD000141", "name": "BOND 2.25% 2041-01", "currency": "AUD", "coupon_rate": 2.25, "maturity_date": "2041-01-15", "issuer": "Western Australian Treasury Corp"}
+{"isin": "AU00BD000151", "name": "BOND 1.75% 2042-05", "currency": "AUD", "coupon_rate": 1.75, "maturity_date": "2042-05-15", "issuer": "Commonwealth of Australia"}
+{"isin": "AU00BD000161", "name": "BOND 4.25% 2043-03", "currency": "AUD", "coupon_rate": 4.25, "maturity_date": "2043-03-15", "issuer": "New South Wales Treasury Corp"}
+{"isin": "AU00BD000171", "name": "BOND 1.00% 2044-10", "currency": "AUD", "coupon_rate": 1.0, "maturity_date": "2044-10-15", "issuer": "Treasury Corp of Victoria"}
+{"isin": "AU00BD000181", "name": "BOND 2.75% 2045-09", "currency": "AUD", "coupon_rate": 2.75, "maturity_date": "2045-09-15", "issuer": "Queensland Treasury Corp"}
+{"isin": "AU00BD000191", "name": "BOND 1.75% 2046-02", "currency": "AUD", "coupon_rate": 1.75, "maturity_date": "2046-02-15", "issuer": "Western Australian Treasury Corp"}
+{"isin": "AU00BD000201", "name": "BOND 2.25% 2027-06", "currency": "AUD", "coupon_rate": 2.25, "maturity_date": "2027-06-15", "issuer": "Commonwealth of Australia"}
+{"isin": "AU00BD000211", "name": "BOND 1.00% 2028-09", "currency": "AUD", "coupon_rate": 1.0, "maturity_date": "2028-09-15", "issuer": "New South Wales Treasury Corp"}
+{"isin": "AU00BD000221", "name": "BOND 1.00% 2029-10", "currency": "AUD", "coupon_rate": 1.0, "maturity_date": "2029-10-15", "issuer": "Treasury Corp of Victoria"}
+{"isin": "AU00BD000231", "name": "BOND 0.50% 2030-10", "currency": "AUD", "coupon_rate": 0.5, "maturity_date": "2030-10-15", "issuer": "Queensland Treasury Corp"}
+{"isin": "AU00BD000241", "name": "BOND 2.25% 2031-08", "currency": "AUD", "coupon_rate": 2.25, "maturity_date": "2031-08-15", "issuer": "Western Australian Treasury Corp"}
+{"isin": "AU00BD000251", "name": "BOND 4.25% 2032-06", "currency": "AUD", "coupon_rate": 4.25, "maturity_date": "2032-06-15", "issuer": "Commonwealth of Australia"}
+{"isin": "AU00BD000261", "name": "BOND 4.75% 2033-10", "currency": "AUD", "coupon_rate": 4.75, "maturity_date": "2033-10-15", "issuer": "New South Wales Treasury Corp"}
+{"isin": "AU00BD000271", "name": "BOND 4.75% 2034-06", "currency": "AUD", "coupon_rate": 4.75, "maturity_date": "2034-06-15", "issuer": "Treasury Corp of Victoria"}
+{"isin": "AU00BD000281", "name": "BOND 2.75% 2035-04", "currency": "AUD", "coupon_rate": 2.75, "maturity_date": "2035-04-15", "issuer": "Queensland Treasury Corp"}
+{"isin": "AU00BD000291", "name": "BOND 1.75% 2036-12", "currency": "AUD", "coupon_rate": 1.75, "maturity_date": "2036-12-15", "issuer": "Western Australian Treasury Corp"}
+{"isin": "AU00BD000301", "name": "BOND 2.25% 2037-02", "currency": "AUD", "coupon_rate": 2.25, "maturity_date": "2037-02-15", "issuer": "Commonwealth of Australia"}
+{"isin": "AU00BD000311", "name": "BOND 2.75% 2038-09", "currency": "AUD", "coupon_rate": 2.75, "maturity_date": "2038-09-15", "issuer": "New South Wales Treasury Corp"}
+{"isin": "AU00BD000321", "name": "BOND 4.75% 2039-06", "currency": "AUD", "coupon_rate": 4.75, "maturity_date": "2039-06-15", "issuer": "Treasury Corp of Victoria"}
+{"isin": "AU00BD000331", "name": "BOND 4.75% 2040-05", "currency": "AUD", "coupon_rate": 4.75, "maturity_date": "2040-05-15", "issuer": "Queensland Treasury Corp"}
+{"isin": "AU00BD000341", "name": "BOND 1.00% 2041-02", "currency": "AUD", "coupon_rate": 1.0, "maturity_date": "2041-02-15", "issuer": "Western Australian Treasury Corp"}
+{"isin": "AU00BD000351", "name": "BOND 4.25% 2042-03", "currency": "AUD", "coupon_rate": 4.25, "maturity_date": "2042-03-15", "issuer": "Commonwealth of Australia"}
+{"isin": "AU00BD000361", "name": "BOND 3.25% 2043-03", "currency": "AUD", "coupon_rate": 3.25, "maturity_date": "2043-03-15", "issuer": "New South Wales Treasury Corp"}
+{"isin": "AU00BD000371", "name": "BOND 4.75% 2044-07", "currency": "AUD", "coupon_rate": 4.75, "maturity_date": "2044-07-15", "issuer": "Treasury Corp of Victoria"}
+{"isin": "AU00BD000381", "name": "BOND 0.50% 2045-11", "currency": "AUD", "coupon_rate": 0.5, "maturity_date": "2045-11-15", "issuer": "Queensland Treasury Corp"}
+{"isin": "AU00BD000391", "name": "BOND 1.00% 2046-09", "currency": "AUD", "coupon_rate": 1.0, "maturity_date": "2046-09-15", "issuer": "Western Australian Treasury Corp"}
+{"isin": "AU00BD000401", "name": "BOND 3.25% 2027-06", "currency": "AUD", "coupon_rate": 3.25, "maturity_date": "2027-06-15", "issuer": "Commonwealth of Australia"}
+{"isin": "AU00BD000411", "name": "BOND 3.25% 2028-10", "currency": "AUD", "coupon_rate": 3.25, "maturity_date": "2028-10-15", "issuer": "New South Wales Treasury Corp"}
+{"isin": "AU00BD000421", "name": "BOND 4.75% 2029-10", "currency": "AUD", "coupon_rate": 4.75, "maturity_date": "2029-10-15", "issuer": "Treasury Corp of Victoria"}
+{"isin": "AU00BD000431", "name": "BOND 4.75% 2030-02", "currency": "AUD", "coupon_rate": 4.75, "maturity_date": "2030-02-15", "issuer": "Queensland Treasury Corp"}
+{"isin": "AU00BD000441", "name": "BOND 1.00% 2031-05", "currency": "AUD", "coupon_rate": 1.0, "maturity_date": "2031-05-15", "issuer": "Western Australian Treasury Corp"}
+{"isin": "AU00BD000451", "name": "BOND 4.75% 2032-12", "currency": "AUD", "coupon_rate": 4.75, "maturity_date": "2032-12-15", "issuer": "Commonwealth of Australia"}
+{"isin": "AU00BD000461", "name": "BOND 1.00% 2033-01", "currency": "AUD", "coupon_rate": 1.0, "maturity_date": "2033-01-15", "issuer": "New South Wales Treasury Corp"}
+{"isin": "AU00BD000471", "name": "BOND 2.75% 2034-11", "currency": "AUD", "coupon_rate": 2.75, "maturity_date": "2034-11-15", "issuer": "Treasury Corp of Victoria"}
+{"isin": "AU00BD000481", "name": "BOND 4.75% 2035-05", "currency": "AUD", "coupon_rate": 4.75, "maturity_date": "2035-05-15", "issuer": "Queensland Treasury Corp"}
+{"isin": "AU00BD000491", "name": "BOND 4.25% 2036-11", "currency": "AUD", "coupon_rate": 4.25, "maturity_date": "2036-11-15", "issuer": "Western Australian Treasury Corp"}
+{"isin": "AU00BD000501", "name": "BOND 3.25% 2037-01", "currency": "AUD", "coupon_rate": 3.25, "maturity_date": "2037-01-15", "issuer": "Commonwealth of Australia"}
+{"isin": "AU00BD000511", "name": "BOND 4.75% 2038-06", "currency": "AUD", "coupon_rate": 4.75, "maturity_date": "2038-06-15", "issuer": "New South Wales Treasury Corp"}
+{"isin": "AU00BD000521", "name": "BOND 1.75% 2039-10", "currency": "AUD", "coupon_rate": 1.75, "maturity_date": "2039-10-15", "issuer": "Treasury Corp of Victoria"}
+{"isin": "AU00BD000531", "name": "BOND 1.00% 2040-08", "currency": "AUD", "coupon_rate": 1.0, "maturity_date": "2040-08-15", "issuer": "Queensland Treasury Corp"}
+{"isin": "AU00BD000541", "name": "BOND 0.50% 2041-04", "currency": "AUD", "coupon_rate": 0.5, "maturity_date": "2041-04-15", "issuer": "Western Australian Treasury Corp"}
+{"isin": "AU00BD000551", "name": "BOND 2.75% 2042-03", "currency": "AUD", "coupon_rate": 2.75, "maturity_date": "2042-03-15", "issuer": "Commonwealth of Australia"}
+{"isin": "AU00BD000561", "name": "BOND 2.25% 2043-07", "currency": "AUD", "coupon_rate": 2.25, "maturity_date": "2043-07-15", "issuer": "New South Wales Treasury Corp"}
+{"isin": "AU00BD000571", "name": "BOND 4.25% 2044-08", "currency": "AUD", "coupon_rate": 4.25, "maturity_date": "2044-08-15", "issuer": "Treasury Corp of Victoria"}
+{"isin": "AU00BD000581", "name": "BOND 1.00% 2045-03", "currency": "AUD", "coupon_rate": 1.0, "maturity_date": "2045-03-15", "issuer": "Queensland Treasury Corp"}
+{"isin": "AU00BD000591", "name": "BOND 4.75% 2046-07", "currency": "AUD", "coupon_rate": 4.75, "maturity_date": "2046-07-15", "issuer": "Western Australian Treasury Corp"}
+{"isin": "AU00BD000601", "name": "BOND 2.75% 2027-03", "currency": "AUD", "coupon_rate": 2.75, "maturity_date": "2027-03-15", "issuer": "Commonwealth of Australia"}
+{"isin": "AU00BD000611", "name": "BOND 4.25% 2028-09", "currency": "AUD", "coupon_rate": 4.25, "maturity_date": "2028-09-15", "issuer": "New South Wales Treasury Corp"}
+{"isin": "AU00BD000621", "name": "BOND 2.75% 2029-12", "currency": "AUD", "coupon_rate": 2.75, "maturity_date": "2029-12-15", "issuer": "Treasury Corp of Victoria"}
+{"isin": "AU00BD000631", "name": "BOND 4.25% 2030-06", "currency": "AUD", "coupon_rate": 4.25, "maturity_date": "2030-06-15", "issuer": "Queensland Treasury Corp"}
+{"isin": "AU00BD000641", "name": "BOND 4.25% 2031-04", "currency": "AUD", "coupon_rate": 4.25, "maturity_date": "2031-04-15", "issuer": "Western Australian Treasury Corp"}
+{"isin": "AU00BD000651", "name": "BOND 1.75% 2032-02", "currency": "AUD", "coupon_rate": 1.75, "maturity_date": "2032-02-15", "issuer": "Commonwealth of Australia"}
+{"isin": "AU00BD000661", "name": "BOND 1.75% 2033-03", "currency": "AUD", "coupon_rate": 1.75, "maturity_date": "2033-03-15", "issuer": "New South Wales Treasury Corp"}
+{"isin": "AU00BD000671", "name": "BOND 2.25% 2034-11", "currency": "AUD", "coupon_rate": 2.25, "maturity_date": "2034-11-15", "issuer": "Treasury Corp of Victoria"}
+{"isin": "AU00BD000681", "name": "BOND 2.25% 2035-01", "currency": "AUD", "coupon_rate": 2.25, "maturity_date": "2035-01-15", "issuer": "Queensland Treasury Corp"}
+{"isin": "AU00BD000691", "name": "BOND 4.75% 2036-10", "currency": "AUD", "coupon_rate": 4.75, "maturity_date": "2036-10-15", "issuer": "Western Australian Treasury Corp"}
+{"isin": "AU00BD000701", "name": "BOND 1.75% 2037-05", "currency": "AUD", "coupon_rate": 1.75, "maturity_date": "2037-05-15", "issuer": "Commonwealth of Australia"}
+{"isin": "AU00BD000711", "name": "BOND 2.75% 2038-01", "currency": "AUD", "coupon_rate": 2.75, "maturity_date": "2038-01-15", "issuer": "New South Wales Treasury Corp"}
+{"isin": "AU00BD000721", "name": "BOND 1.75% 2039-07", "currency": "AUD", "coupon_rate": 1.75, "maturity_date": "2039-07-15", "issuer": "Treasury Corp of Victoria"}
+{"isin": "AU00BD000731", "name": "BOND 3.25% 2040-10", "currency": "AUD", "coupon_rate": 3.25, "maturity_date": "2040-10-15", "issuer": "Queensland Treasury Corp"}
+{"isin": "AU00BD000741", "name": "BOND 3.25% 2041-03", "currency": "AUD", "coupon_rate": 3.25, "maturity_date": "2041-03-15", "issuer": "Western Australian Treasury Corp"}
+{"isin": "AU00BD000751", "name": "BOND 0.50% 2042-08", "currency": "AUD", "coupon_rate": 0.5, "maturity_date": "2042-08-15", "issuer": "Commonwealth of Australia"}
+{"isin": "AU00BD000761", "name": "BOND 4.25% 2043-07", "currency": "AUD", "coupon_rate": 4.25, "maturity_date": "2043-07-15", "issuer": "New South Wales Treasury Corp"}
+{"isin": "AU00BD000771", "name": "BOND 4.25% 2044-07", "currency": "AUD", "coupon_rate": 4.25, "maturity_date": "2044-07-15", "issuer": "Treasury Corp of Victoria"}
+{"isin": "AU00BD000781", "name": "BOND 1.00% 2045-08", "currency": "AUD", "coupon_rate": 1.0, "maturity_date": "2045-08-15", "issuer": "Queensland Treasury Corp"}
+{"isin": "AU00BD000791", "name": "BOND 4.25% 2046-01", "currency": "AUD", "coupon_rate": 4.25, "maturity_date": "2046-01-15", "issuer": "Western Australian Treasury Corp"}
+{"isin": "AU00BD000801", "name": "BOND 2.25% 2027-02", "currency": "AUD", "coupon_rate": 2.25, "maturity_date": "2027-02-15", "issuer": "Commonwealth of Australia"}
+{"isin": "AU00BD000811", "name": "BOND 2.25% 2028-08", "currency": "AUD", "coupon_rate": 2.25, "maturity_date": "2028-08-15", "issuer": "New South Wales Treasury Corp"}
+{"isin": "AU00BD000821", "name": "BOND 1.75% 2029-02", "currency": "AUD", "coupon_rate": 1.75, "maturity_date": "2029-02-15", "issuer": "Treasury Corp of Victoria"}
+{"isin": "AU00BD000831", "name": "BOND 3.25% 2030-10", "currency": "AUD", "coupon_rate": 3.25, "maturity_date": "2030-10-15", "issuer": "Queensland Treasury Corp"}
+{"isin": "AU00BD000841", "name": "BOND 0.50% 2031-02", "currency": "AUD", "coupon_rate": 0.5, "maturity_date": "2031-02-15", "issuer": "Western Australian Treasury Corp"}
+{"isin": "AU00BD000851", "name": "BOND 0.50% 2032-10", "currency": "AUD", "coupon_rate": 0.5, "maturity_date": "2032-10-15", "issuer": "Commonwealth of Australia"}
+{"isin": "AU00BD000861", "name": "BOND 1.75% 2033-09", "currency": "AUD", "coupon_rate": 1.75, "maturity_date": "2033-09-15", "issuer": "New South Wales Treasury Corp"}
+{"isin": "AU00BD000871", "name": "BOND 1.00% 2034-06", "currency": "AUD", "coupon_rate": 1.0, "maturity_date": "2034-06-15", "issuer": "Treasury Corp of Victoria"}
+{"isin": "AU00BD000881", "name": "BOND 0.50% 2035-02", "currency": "AUD", "coupon_rate": 0.5, "maturity_date": "2035-02-15", "issuer": "Queensland Treasury Corp"}
+{"isin": "AU00BD000891", "name": "BOND 2.25% 2036-10", "currency": "AUD", "coupon_rate": 2.25, "maturity_date": "2036-10-15", "issuer": "Western Australian Treasury Corp"}
+{"isin": "AU00BD000901", "name": "BOND 4.25% 2037-03", "currency": "AUD", "coupon_rate": 4.25, "maturity_date": "2037-03-15", "issuer": "Commonwealth of Australia"}
+{"isin": "AU00BD000911", "name": "BOND 2.75% 2038-06", "currency": "AUD", "coupon_rate": 2.75, "maturity_date": "2038-06-15", "issuer": "New South Wales Treasury Corp"}
+{"isin": "AU00BD000921", "name": "BOND 3.25% 2039-08", "currency": "AUD", "coupon_rate": 3.25, "maturity_date": "2039-08-15", "issuer": "Treasury Corp of Victoria"}
+{"isin": "AU00BD000931", "name": "BOND 1.00% 2040-02", "currency": "AUD", "coupon_rate": 1.0, "maturity_date": "2040-02-15", "issuer": "Queensland Treasury Corp"}
+{"isin": "AU00BD000941", "name": "BOND 4.75% 2041-08", "currency": "AUD", "coupon_rate": 4.75, "maturity_date": "2041-08-15", "issuer": "Western Australian Treasury Corp"}
+{"isin": "AU00BD000951", "name": "BOND 4.75% 2042-08", "currency": "AUD", "coupon_rate": 4.75, "maturity_date": "2042-08-15", "issuer": "Commonwealth of Australia"}
+{"isin": "AU00BD000961", "name": "BOND 2.75% 2043-02", "currency": "AUD", "coupon_rate": 2.75, "maturity_date": "2043-02-15", "issuer": "New South Wales Treasury Corp"}
+{"isin": "AU00BD000971", "name": "BOND 1.75% 2044-02", "currency": "AUD", "coupon_rate": 1.75, "maturity_date": "2044-02-15", "issuer": "Treasury Corp of Victoria"}
+{"isin": "AU00BD000981", "name": "BOND 3.25% 2045-12", "currency": "AUD", "coupon_rate": 3.25, "maturity_date": "2045-12-15", "issuer": "Queensland Treasury Corp"}
+{"isin": "AU00BD000991", "name": "BOND 2.75% 2046-08", "currency": "AUD", "coupon_rate": 2.75, "maturity_date": "2046-08-15", "issuer": "Western Australian Treasury Corp"}
+{"isin": "AU00BD001001", "name": "BOND 1.75% 2027-09", "currency": "AUD", "coupon_rate": 1.75, "maturity_date": "2027-09-15", "issuer": "Commonwealth of Australia"}
