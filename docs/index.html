@@ -50,11 +50,12 @@
 
 <h2>What it does</h2>
 <ul>
-  <li><code>POST /ingest</code> reads a JSONL file of bonds (one JSON object per line) and inserts every valid line into the <code>instrument_source</code> table, <strong>in one transaction</strong>. Lines that aren't valid JSON, or have no <code>isin</code>, are skipped and counted.</li>
-  <li>Each row keeps the vendor's original object as JSONB, plus the source it came from. A unique key on <code>(isin, source)</code> allows one row per ISIN per vendor, so ingesting the same file twice is rejected (409) and rolled back as a whole.</li>
+  <li><code>POST /ingest</code> starts an <strong>ingest job</strong> and answers 202 at once. In the background the job reads a JSONL file of bonds (one JSON object per line) and inserts every valid line into the <code>instrument_source</code> table, <strong>in one transaction</strong>. Lines that aren't valid JSON, or have no <code>isin</code>, are skipped.</li>
+  <li>A <strong>web page</strong> (React, served by nginx on <a href="http://localhost:8088">localhost:8088</a>) starts a job and shows its status and a progress bar live. The updates are pushed: Postgres <code>LISTEN/NOTIFY</code> carries them between the API's worker processes, and Server-Sent Events carry them to the browser.</li>
+  <li>Each row keeps the vendor's original object as JSONB, plus the source it came from. A unique key on <code>(isin, source)</code> allows one row per ISIN per vendor, so ingesting the same file twice fails as a whole: the job ends <code>failed</code> and nothing is inserted.</li>
   <li><code>GET /instruments/{source}/{isin}</code> reads one stored row back. <code>GET /health</code> checks the database connection.</li>
 </ul>
-<p>Everything runs with <code>docker compose up --build</code>: PostgreSQL 16, then the schema migrations, then the API on <a href="http://localhost:8000/docs">localhost:8000</a>.</p>
+<p>Everything runs with <code>docker compose up --build</code>: PostgreSQL 16, then the schema migrations, then the API on <a href="http://localhost:8000/docs">localhost:8000</a> (two worker processes) and the page on <a href="http://localhost:8088">localhost:8088</a>.</p>
 
 <h2 id="course">How to use these docs: a course in four parts</h2>
 <p>These pages are written as a course. The first two parts teach the tools in general, using this repository as the running example; the last two apply them to this codebase and show how to extend it. By the end you should be able to add a new endpoint, a new table or a whole new feature on your own, and know why each piece goes where it does.</p>

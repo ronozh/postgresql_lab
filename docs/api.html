@@ -46,28 +46,64 @@
     </nav>
     <main>
 <h1>API reference</h1>
-<p class="lead">Three endpoints, all JSON. The base URL with Docker Compose is <code>http://localhost:8000</code>.</p>
+<p class="lead">Five endpoints, JSON plus one event stream. With Docker Compose the API is at <code>http://localhost:8000</code>, and the web page at <code>http://localhost:8088</code> (nginx, which also forwards <code>/ingest</code> to the API).</p>
 <p>FastAPI also serves an interactive version of this page, generated from the code: <a href="http://localhost:8000/docs">/docs</a> (Swagger UI), <a href="http://localhost:8000/redoc">/redoc</a>, and the raw schema at <a href="http://localhost:8000/openapi.json">/openapi.json</a>. Those need the stack running; this page doesn't.</p>
 <div class="note">After changing the code, rebuild (<code>docker compose up --build -d</code>) before calling a new endpoint: the running container still has the old routes and answers <code>{"detail": "Not Found"}</code>. See <a href="bootstrap.html#rebuild">Rebuilding</a> and <a href="bootstrap.html#troubleshooting">Troubleshooting</a>.</div>
 
 <h2 class="endpoint"><span class="method post">POST</span>/ingest</h2>
-<p>Read a JSONL file and insert every valid line into <code>instrument_source</code>, in one transaction.</p>
+<p>Start an ingest job: record it and return at once. The file is read and its valid lines inserted into <code>instrument_source</code> in the background, all in one transaction (<a href="request-lifecycle.html">Request lifecycle</a>).</p>
 <table>
   <tr><th>Field</th><th>Type</th><th>Description</th></tr>
-  <tr><td><code>file_path</code></td><td>string, required</td><td>Path <em>inside the api container</em>. <code>./data</code> is mounted read-only at <code>/data</code>.</td></tr>
+  <tr><td><code>file_path</code></td><td>string, required</td><td>Path <em>inside the api container</em>. <code>./data</code> is mounted read-only at <code>/data</code> (<code>bonds.jsonl</code>: 10 instruments; <code>bonds_100.jsonl</code>: 100).</td></tr>
   <tr><td><code>source</code></td><td>string, required</td><td>Who sent the file, e.g. <code>VENDOR_A</code>. Part of the unique key.</td></tr>
 </table>
-<pre><code>curl -s -X POST localhost:8000/ingest \
+<pre><code>curl -s -i -X POST localhost:8000/ingest \
   -H 'Content-Type: application/json' \
-  -d '{"file_path": "/data/bonds.jsonl", "source": "VENDOR_A"}'</code></pre>
+  -d '{"file_path": "/data/bonds_100.jsonl", "source": "VENDOR_G"}'
+
+HTTP/1.1 202 Accepted
+location: /ingest/jobs/8eb2df29-03ab-46c9-94c5-76404868f453
+{"job_id":"8eb2df29-03ab-46c9-94c5-76404868f453","status":"queued"}</code></pre>
 <table>
   <tr><th>Status</th><th>When</th><th>Body</th></tr>
-  <tr><td>200</td><td>All valid rows inserted</td><td><code>{"lines_read": 10, "rows_inserted": 10, "lines_failed": 0}</code></td></tr>
-  <tr><td>404</td><td>No such file</td><td><code>{"detail": "File not found: /data/nope.jsonl"}</code></td></tr>
-  <tr><td>409</td><td>An <code>(isin, source)</code> already exists; nothing inserted</td><td><code>{"detail": "Instrument already exists for this source: source=VENDOR_A"}</code> (the database's own message, with the clashing key, is in the log only)</td></tr>
+  <tr><td>202</td><td>Job recorded; the work starts after the response</td><td><code>{"job_id": "…", "status": "queued"}</code>, plus a <code>Location</code> header for the job</td></tr>
+  <tr><td>404</td><td>No such file; no job is created</td><td><code>{"detail": "File not found: /data/nope.jsonl"}</code></td></tr>
   <tr><td>422</td><td>A field is missing or not a string</td><td><code>{"detail": [{"type": "missing", "loc": ["body", "source"], "msg": "Field required", ...}]}</code></td></tr>
 </table>
-<p><code>lines_read</code> counts non-blank lines; <code>lines_failed</code> counts those skipped (invalid JSON, not an object, missing or empty <code>isin</code>); <code>rows_inserted</code> = <code>lines_read − lines_failed</code> on success.</p>
+<p>A file whose <code>(isin, source)</code> pairs already exist is no longer a 409: the job ends <code>failed</code>, with the reason in <code>error</code> and nothing inserted.</p>
+
+<h2 class="endpoint"><span class="method">GET</span>/ingest/jobs/{job_id}</h2>
+<p>The job's current state. <code>job_id</code> must be a UUID (otherwise 422).</p>
+<pre><code>curl -s localhost:8000/ingest/jobs/8eb2df29-03ab-46c9-94c5-76404868f453</code></pre>
+<pre><code>// 200, while running
+{"job_id": "8eb2df29-03ab-46c9-94c5-76404868f453", "source": "VENDOR_G", "file_path": "/data/bonds_100.jsonl",
+ "status": "running", "rows_total": 100, "rows_processed": 31, "error": null,
+ "created_at": "2026-11-30T07:29:19.090774Z"}
+
+// 200, a duplicate file
+{..., "status": "failed", "rows_total": 100, "rows_processed": 100,
+ "error": "Instrument already exists for this source: source=VENDOR_E", ...}
+
+// 404
+{"detail": "Ingest job not found: job_id=00000000-0000-0000-0000-000000000000"}</code></pre>
+<table>
+  <tr><th>Field</th><th>Meaning</th></tr>
+  <tr><td><code>status</code></td><td><code>queued</code> → <code>running</code> → <code>succeeded</code> or <code>failed</code></td></tr>
+  <tr><td><code>rows_total</code></td><td>Valid rows in the file; <code>null</code> until it has been parsed. Lines that aren't valid JSON objects with an <code>isin</code> are logged and skipped.</td></tr>
+  <tr><td><code>rows_processed</code></td><td>Progress, 0 to <code>rows_total</code>. The rows are inserted together at the end, in the same transaction that sets <code>succeeded</code>.</td></tr>
+  <tr><td><code>error</code></td><td>Why a <code>failed</code> job failed, in words safe to show a user; <code>null</code> otherwise.</td></tr>
+</table>
+
+<h2 class="endpoint"><span class="method">GET</span>/ingest/jobs/{job_id}/events</h2>
+<p>The same job, as a stream of Server-Sent Events (<code>text/event-stream</code>): the current state first, then the new state after each change, until the job succeeds or fails; then the stream ends. A <code>: keepalive</code> comment is sent every 15 s while nothing changes. 404 for an unknown job.</p>
+<pre><code>curl -s -N localhost:8000/ingest/jobs/8eb2df29-03ab-46c9-94c5-76404868f453/events
+
+data: {"job_id":"8eb2df29-…","source":"VENDOR_G",…,"status":"running","rows_total":100,"rows_processed":31,"error":null,…}
+
+data: {"job_id":"8eb2df29-…",…,"status":"running","rows_total":100,"rows_processed":32,…}
+…
+data: {"job_id":"8eb2df29-…",…,"status":"succeeded","rows_total":100,"rows_processed":100,…}</code></pre>
+<p>In a browser: <code>new EventSource("/ingest/jobs/" + id + "/events")</code>, and close it when <code>status</code> is <code>succeeded</code> or <code>failed</code> (otherwise EventSource reconnects by itself). Reconnecting is always safe: the first event is the current state.</p>
 
 <h2 class="endpoint"><span class="method">GET</span>/instruments/{source}/{isin}</h2>
 <p>Read one stored row. The path order is source first, matching the question "what did this vendor send for this ISIN?".</p>

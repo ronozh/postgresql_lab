@@ -58,60 +58,77 @@
 
 <h2>The idea</h2>
 <p>Without injection, an endpoint builds what it needs itself:</p>
-<pre><code>@router.post("/ingest")
-def ingest(req: IngestRequest):
+<pre><code>@router.get("/ingest/jobs/{job_id}")
+def get_ingest_job(job_id: UUID):
     service = InstrumentService(get_engine())      # hard-wired: tests can't replace it
-    return service.ingest_file(req.file_path, req.source)</code></pre>
+    return service.get_job(job_id)</code></pre>
 <p>With injection, it only <em>declares</em> the need, and the framework provides it:</p>
 <pre><code>def get_instrument_service() -&gt; InstrumentService:
-    return InstrumentService(get_engine())
+    return InstrumentService(get_engine(), get_settings().ingest_simulated_delay_per_row_seconds)
 
-@router.post("/ingest", response_model=IngestResult)
-def ingest(
-    req: IngestRequest,
+@router.get("/ingest/jobs/{job_id}", response_model=StoredIngestJob)
+def get_ingest_job(
+    job_id: UUID,
     service: Annotated[InstrumentService, Depends(get_instrument_service)],
-) -&gt; IngestResult:</code></pre>
+) -&gt; StoredIngestJob:</code></pre>
 <p>On every request FastAPI calls <code>get_instrument_service()</code> and passes the result as <code>service</code>. The gain is not fewer lines; it is that <strong>the provider is now a named seam</strong>. A test can say "whenever something asks for <code>get_instrument_service</code>, give it this fake instead", and the endpoint code doesn't change.</p>
 
 <h2>The dependency graph, in this codebase</h2>
 <figure class="diagram">
   <div class="canvas">
-    <svg viewBox="0 0 740 240" role="img" aria-label="ingest and get_instrument depend on get_instrument_service, which calls get_engine directly. health depends on get_engine through Depends. get_engine is cached once per process. In API tests, dependency_overrides replaces get_instrument_service with a lambda returning a FakeService.">
+    <svg viewBox="0 0 740 280" role="img" aria-label="ingest, get_ingest_job, get_instrument and ingest_job_events depend on get_instrument_service, which calls get_engine directly. ingest_job_events also depends on get_listener, which returns the process's listener that the lifespan stored on app.state. health depends on get_engine through Depends. get_engine is cached once per process. In API tests, dependency_overrides replaces get_instrument_service with a lambda returning a FakeService, and get_listener with a fake listener.">
       <defs>
         <marker id="di-arrow" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="7" markerHeight="7" orient="auto-start-reverse"><path d="M0,0 L10,5 L0,10 z" class="d-head"/></marker>
         <marker id="di-arrow-accent" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="7" markerHeight="7" orient="auto-start-reverse"><path d="M0,0 L10,5 L0,10 z" class="d-head accent"/></marker>
       </defs>
-      <rect class="d-box" x="20" y="30" width="160" height="40" rx="6"/>
-      <text class="d-t d-mono d-b" x="100" y="55" text-anchor="middle">ingest()</text>
-      <rect class="d-box" x="20" y="90" width="160" height="40" rx="6"/>
-      <text class="d-t d-mono d-b" x="100" y="115" text-anchor="middle">get_instrument()</text>
-      <rect class="d-box" x="20" y="190" width="160" height="40" rx="6"/>
-      <text class="d-t d-mono d-b" x="100" y="215" text-anchor="middle">health()</text>
+      <rect class="d-box" x="20" y="20" width="160" height="36" rx="6"/>
+      <text class="d-t d-mono d-b" x="100" y="43" text-anchor="middle">ingest()</text>
+      <rect class="d-box" x="20" y="66" width="160" height="36" rx="6"/>
+      <text class="d-t d-mono d-b" x="100" y="89" text-anchor="middle">get_ingest_job()</text>
+      <rect class="d-box" x="20" y="112" width="160" height="36" rx="6"/>
+      <text class="d-t d-mono d-b" x="100" y="135" text-anchor="middle">get_instrument()</text>
+      <rect class="d-box" x="20" y="158" width="160" height="36" rx="6"/>
+      <text class="d-t d-mono d-b" x="100" y="181" text-anchor="middle">ingest_job_events()</text>
+      <rect class="d-box" x="20" y="226" width="160" height="36" rx="6"/>
+      <text class="d-t d-mono d-b" x="100" y="249" text-anchor="middle">health()</text>
 
-      <rect class="d-box" x="270" y="58" width="210" height="44" rx="6"/>
-      <text class="d-t d-mono d-b" x="375" y="77" text-anchor="middle">get_instrument_service()</text>
-      <text class="d-m" x="375" y="93" text-anchor="middle">new InstrumentService per request</text>
+      <rect class="d-box" x="270" y="60" width="210" height="44" rx="6"/>
+      <text class="d-t d-mono d-b" x="375" y="79" text-anchor="middle">get_instrument_service()</text>
+      <text class="d-m" x="375" y="95" text-anchor="middle">new InstrumentService per request</text>
 
-      <rect class="d-accent d-dash" x="270" y="150" width="210" height="44" rx="6"/>
-      <text class="d-t d-mono d-b" x="375" y="169" text-anchor="middle">lambda: fake_service</text>
-      <text class="d-m" x="375" y="185" text-anchor="middle">API tests only</text>
+      <rect class="d-accent d-dash" x="270" y="128" width="210" height="40" rx="6"/>
+      <text class="d-t d-mono d-b" x="375" y="145" text-anchor="middle">lambda: fake_service</text>
+      <text class="d-m" x="375" y="160" text-anchor="middle">API tests only</text>
+
+      <rect class="d-box" x="270" y="186" width="210" height="40" rx="6"/>
+      <text class="d-t d-mono d-b" x="375" y="203" text-anchor="middle">get_listener()</text>
+      <text class="d-m" x="375" y="218" text-anchor="middle">request.app.state.listener</text>
 
       <rect class="d-box" x="540" y="120" width="190" height="44" rx="6"/>
       <text class="d-t d-mono d-b" x="635" y="139" text-anchor="middle">get_engine()</text>
       <text class="d-m" x="635" y="155" text-anchor="middle">@lru_cache: one per process</text>
 
-      <line class="d-edge" x1="180" y1="50" x2="268" y2="72" marker-end="url(#di-arrow)"/>
-      <line class="d-edge" x1="180" y1="110" x2="268" y2="90" marker-end="url(#di-arrow)"/>
-      <text class="d-l" x="224" y="44" text-anchor="middle">Depends</text>
+      <rect class="d-box" x="540" y="186" width="160" height="40" rx="6"/>
+      <text class="d-t d-mono d-b" x="620" y="203" text-anchor="middle">Listener</text>
+      <text class="d-m" x="620" y="218" text-anchor="middle">lifespan: one per process</text>
+
+      <line class="d-edge" x1="180" y1="38" x2="268" y2="72" marker-end="url(#di-arrow)"/>
+      <line class="d-edge" x1="180" y1="84" x2="268" y2="80" marker-end="url(#di-arrow)"/>
+      <line class="d-edge" x1="180" y1="130" x2="268" y2="90" marker-end="url(#di-arrow)"/>
+      <line class="d-edge" x1="180" y1="170" x2="268" y2="98" marker-end="url(#di-arrow)"/>
+      <text class="d-l" x="224" y="38" text-anchor="middle">Depends</text>
+      <line class="d-edge" x1="180" y1="182" x2="268" y2="204" marker-end="url(#di-arrow)"/>
       <line class="d-edge" x1="480" y1="86" x2="590" y2="118" marker-end="url(#di-arrow)"/>
       <text class="d-l" x="540" y="88" text-anchor="middle">calls directly</text>
-      <polyline class="d-edge" points="180,210 635,210 635,166" marker-end="url(#di-arrow)"/>
-      <text class="d-l" x="560" y="204" text-anchor="middle">Depends</text>
-      <line class="d-edge accent d-dash" x1="375" y1="150" x2="375" y2="104" marker-end="url(#di-arrow-accent)"/>
-      <text class="d-l d-c-accent" x="383" y="132">dependency_overrides</text>
+      <line class="d-edge" x1="480" y1="206" x2="538" y2="206" marker-end="url(#di-arrow)"/>
+      <text class="d-l" x="509" y="199" text-anchor="middle">reads</text>
+      <polyline class="d-edge" points="180,250 718,250 718,166" marker-end="url(#di-arrow)"/>
+      <text class="d-l" x="560" y="244" text-anchor="middle">Depends</text>
+      <line class="d-edge accent d-dash" x1="375" y1="128" x2="375" y2="106" marker-end="url(#di-arrow-accent)"/>
+      <text class="d-l d-c-accent" x="383" y="121">dependency_overrides</text>
     </svg>
   </div>
-  <figcaption>Arrows point from what needs something to what provides it. Tests swap the provider of the service; the endpoints never notice.</figcaption>
+  <figcaption>Arrows point from what needs something to what provides it. Tests swap the providers (the service's, and the listener's in the stream tests); the endpoints never notice.</figcaption>
 </figure>
 
 <h2>How FastAPI resolves dependencies</h2>

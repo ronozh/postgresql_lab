@@ -351,7 +351,7 @@ if __name__ == "__main__":
 ... INFO    app.instrument.service: Ingest finished: {'lines_read': 10, 'rows_inserted': 10, 'lines_failed': 0}
 {"lines_read":10,"rows_inserted":10,"lines_failed":0}                       (exit code 0)
 
-$ # again: the same domain error as the API's 409
+$ # again: the same domain error that ends a duplicate ingest job as failed
 error: Instrument already exists for this source: source=VENDOR_A   (exit code 1)</code></pre>
 <p>Notice what didn't change: the service. That is the payoff of keeping HTTP out of it. Catching <code>DomainError</code> rather than a list of errors means a new error needs no change here either. Test <code>main([...])</code> directly in an integration test: it takes <code>argv</code> as a list and returns the exit code.</p>
 

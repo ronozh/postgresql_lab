@@ -278,7 +278,7 @@ conn.execute(text("SELECT count(*) FROM instrument_source WHERE source = :s"), {
 <p>Constraint violations raise <code>sqlalchemy.exc.IntegrityError</code>; the driver's error is <code>exc.orig</code>, and <code>exc.orig.sqlstate</code> says which kind. Match on the code, not the message:</p>
 <table>
   <tr><th>SQLSTATE</th><th>Meaning</th><th>Typical mapping</th></tr>
-  <tr><td><code>23505</code></td><td>unique violation</td><td>domain "duplicate" error → 409 (this repo's <code>DuplicateInstrument</code>)</td></tr>
+  <tr><td><code>23505</code></td><td>unique violation</td><td>domain "duplicate" error (this repo's <code>DuplicateInstrument</code>: a 409 in a request, a failed ingest job here)</td></tr>
   <tr><td><code>23503</code></td><td>foreign key violation</td><td>"referenced thing doesn't exist" → 404 or 422</td></tr>
   <tr><td><code>23502</code></td><td>not-null violation</td><td>usually a bug: validation should have caught it</td></tr>
   <tr><td><code>23514</code></td><td>check violation (verified: <code>violates check constraint "ck_demo_price_price_positive"</code>)</td><td>usually a bug, or a 422 if input can legitimately reach it</td></tr>

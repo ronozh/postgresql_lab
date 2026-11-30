@@ -739,7 +739,8 @@ E       AttributeError: 'PriceService' object has no attribute 'add_price_rows'
 <pre><code>$ docker compose up --build -d
 $ curl -s -X POST localhost:8000/ingest -H 'Content-Type: application/json' \
     -d '{"file_path": "/data/bonds.jsonl", "source": "VENDOR_A"}'
-{"lines_read":10,"rows_inserted":10,"lines_failed":0}
+{"job_id":"…","status":"queued"}
+$ # the ingest runs as a background job; about a second later the 10 instruments are stored
 
 $ curl -s -w ' [%{http_code}]' -X POST localhost:8000/prices -H 'Content-Type: application/json' -d '{"source": "VENDOR_A",
     "prices": [{"isin": "AU0000ACGB01", "price_date": "2026-11-26", "price": "100.5", "currency": "AUD"},

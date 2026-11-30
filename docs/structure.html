@@ -56,14 +56,16 @@
   <tr><td colspan="2"><strong>app/core/</strong>: configuration, logging and error kinds; imports nothing from features</td></tr>
   <tr><td><code>core/config.py</code></td><td><code>Settings</code> (database_url, log_level, sql_echo) from environment variables, cached by <code>get_settings()</code>.</td></tr>
   <tr><td><code>core/errors.py</code></td><td>The kinds of business error: <code>DomainError</code>, <code>NotFound</code>, <code>Conflict</code>, <code>InvalidInput</code>. Every feature error subclasses one; the handler in <code>main.py</code> maps them to status codes.</td></tr>
+  <tr><td><code>core/sse.py</code></td><td>The Server-Sent Events wire format: <code>format_event()</code> and the keepalive comment.</td></tr>
   <tr><td><code>core/logging.py</code></td><td><code>setup_logging()</code>: root logger to stdout; <code>SQL_ECHO=true</code> raises the <code>sqlalchemy.engine</code> logger to INFO.</td></tr>
   <tr><td colspan="2"><strong>app/db/</strong>: the database layer and every table; imports nothing from features (only <code>app.core.config</code>)</td></tr>
   <tr><td><code>db/base.py</code></td><td><code>Base</code> (DeclarativeBase) whose MetaData carries the naming convention.</td></tr>
   <tr><td><code>db/engine.py</code></td><td><code>get_engine()</code>: created on first use, cached, one per process.</td></tr>
+  <tr><td><code>db/listener.py</code></td><td><code>Listener</code>: one Postgres <code>LISTEN</code> connection per process, fanning notifications out to in-process subscribers (the open event streams). Started in the lifespan in <code>main.py</code>; generic, imports no feature.</td></tr>
   <tr><td><code>db/models/__init__.py</code></td><td>Imports every model module and lists the classes in <code>__all__</code>. The one import Alembic and the ER diagram need.</td></tr>
   <tr><td><code>db/models/instrument.py</code></td><td><code>InstrumentSource(Base)</code>: the instrument tables. One module per domain (later <code>price.py</code>, <code>audit.py</code>, …).</td></tr>
   <tr><td colspan="2"><strong>app/instrument/</strong>: one feature, one folder, business code only</td></tr>
-  <tr><td><code>schemas.py</code></td><td>Pydantic models crossing the API boundary: <code>IngestRequest</code>, <code>IngestResult</code>, <code>StoredInstrument</code>.</td></tr>
+  <tr><td><code>schemas.py</code></td><td>Pydantic models crossing the API boundary: <code>IngestRequest</code>, <code>IngestAccepted</code>, <code>StoredIngestJob</code>, <code>StoredInstrument</code> (and <code>IngestResult</code> for the synchronous <code>ingest_file</code>).</td></tr>
   <tr><td><code>router.py</code></td><td>HTTP only: parse the request, call the service, return the result. No <code>try/except</code>: domain errors go to the handler in <code>main.py</code>. <code>get_instrument_service()</code> is the dependency.</td></tr>
   <tr><td><code>service.py</code></td><td><code>InstrumentService</code>: the business flow, and the transaction boundary: outer methods open the transaction (<code>engine.begin()</code> / <code>connect()</code>), inner ones take the caller's <code>Connection</code>. Raises domain errors.</td></tr>
   <tr><td><code>repository.py</code></td><td>SQL only: functions that take a <code>Connection</code> and run statements on tables imported from <code>app.db.models</code>. Never commit.</td></tr>
@@ -75,7 +77,8 @@
   <tr><td><code>scripts/entrypoint.sh</code></td><td>Container start: <code>alembic upgrade head</code>, then <code>exec uvicorn</code>.</td></tr>
   <tr><td><code>scripts/gen_erd.py</code></td><td>Writes <code>docs/erd.mmd</code> and <code>docs/assets/erd.js</code> from <code>app.db.models</code> (<code>make docs</code>).</td></tr>
   <tr><td><code>tests/</code></td><td><code>unit/</code>, <code>api/</code>, <code>integration/</code>, each split by feature; <code>fixtures/&lt;feature&gt;/</code> holds data files. See <a href="testing.html">Testing</a>.</td></tr>
-  <tr><td><code>data/</code></td><td>Sample input, mounted read-only into the container at <code>/data</code>.</td></tr>
+  <tr><td><code>data/</code></td><td>Sample input, mounted read-only into the container at <code>/data</code>: <code>bonds.jsonl</code> (10 instruments), <code>bonds_100.jsonl</code> (100, for watching the progress bar).</td></tr>
+  <tr><td><code>web/</code></td><td>The web page: Vite + React + TypeScript in <code>src/</code> (<code>App.tsx</code> the page, <code>api.ts</code> the POST and the <code>EventSource</code>), <code>nginx.conf</code> (serve the page, forward <code>/ingest</code> to the API) and a two-stage <code>Dockerfile</code> (Node builds, nginx serves). A separate Compose service on port 8088.</td></tr>
   <tr><td><code>docs/</code></td><td>This site, the generated ER diagram, and vendored Mermaid.</td></tr>
   <tr><td><code>Dockerfile</code>, <code>docker-compose.yml</code></td><td>Image build; the <code>db</code> and <code>api</code> services with healthcheck and environment.</td></tr>
   <tr><td><code>requirements*.txt</code>, <code>pytest.ini</code>, <code>Makefile</code></td><td>Runtime and test dependencies, test markers and options, the <code>docs</code> target.</td></tr>
@@ -183,7 +186,7 @@
       <text class="d-l d-c-accent" x="664" y="356" text-anchor="end">import app.db.models</text>
     </svg>
   </div>
-  <figcaption>Arrows point from the importer to what it imports. Business code stays in the feature folder; every table lives in <code>app/db/models/</code>, which Alembic and the ER diagram reach with one import. Nothing in <code>app/db/</code> or <code>app/core/</code> points back up into a feature.</figcaption>
+  <figcaption>Arrows point from the importer to what it imports. Business code stays in the feature folder; every table lives in <code>app/db/models/</code>, which Alembic and the ER diagram reach with one import. Nothing in <code>app/db/</code> or <code>app/core/</code> points back up into a feature. Left out for clarity: <code>app/db/listener.py</code> and <code>app/core/sse.py</code>, which the router uses for the live-status stream.</figcaption>
 </figure>
 <p>Each layer knows only the layer below it:</p>
 <ul>

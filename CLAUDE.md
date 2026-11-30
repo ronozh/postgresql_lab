@@ -3,11 +3,12 @@
 Learning project: ingest vendor instrument files (JSONL) into PostgreSQL. Keep it simple; clarity over cleverness. Comments explain why, not what. Full docs: docs/index.html.
 
 ## Stack
-Python 3.12, FastAPI (sync `def` endpoints), SQLAlchemy 2.0 (declarative models, Core-style statements; no ORM Session), psycopg 3, PostgreSQL 16, Alembic, pydantic-settings, Docker Compose, pytest + testcontainers.
+Python 3.12, FastAPI (sync `def` endpoints; the one exception is the async SSE stream), SQLAlchemy 2.0 (declarative models, Core-style statements; no ORM Session), psycopg 3, PostgreSQL 16 (incl. LISTEN/NOTIFY), Alembic, pydantic-settings, Docker Compose, pytest + testcontainers. Web page: React + Vite + TypeScript, served by nginx.
 
 ## Structure
-- app/core/: config, logging, errors (error kinds). Imports nothing from features.
-- app/db/: base.py (Base + naming convention), engine.py (get_engine), models/ (all tables, one file per domain; models/__init__.py imports them all). Imports nothing from features.
+- app/core/: config, logging, errors (error kinds), sse (event-stream format). Imports nothing from features.
+- app/db/: base.py (Base + naming convention), engine.py (get_engine), listener.py (one LISTEN connection per process, fanned out to subscribers; started in the lifespan in main.py), models/ (all tables, one file per domain; models/__init__.py imports them all). Imports nothing from features.
+- web/: the React page (src/), nginx.conf (serves it, forwards /ingest to api) and its own Dockerfile. Separate compose service on :8088. No front-end tests yet (agreed); check it in a browser.
 - app/<feature>/: schemas, router, service, repository, reader, errors. Flat; split a file into a same-named subfolder only when it outgrows one file (e.g. reader.py -> parsers/ with one parser per vendor).
 - Flow: router (HTTP only) -> service (business flow, owns the transaction) -> repository (SQL only, takes a Connection, never commits).
 - Router gets the service via Depends.
@@ -19,6 +20,13 @@ Python 3.12, FastAPI (sync `def` endpoints), SQLAlchemy 2.0 (declarative models,
 - Never expose raw DB messages to clients: domain error messages are client-facing; raw text goes to the log.
 - Add a new kind to app/core/errors.py only for a genuinely new HTTP category (with its status in STATUS_BY_KIND and a test).
 - Status codes: 404 = the URL addresses something that doesn't exist; 422 = body is well-formed but breaks a rule or refers to missing data (e.g. a price for an unknown ISIN); 409 = clashes with existing data (duplicate, file already loaded); 500 is never returned on purpose. Known exception: POST /ingest answers 404 for a missing file (kept for compatibility).
+
+## Long-running work (ingest jobs)
+- POST /ingest records an ingest_job row and returns 202; BackgroundTasks only dispatches run_ingest_job(job_id), which reads everything else from the row.
+- The job row is the only truth: no job state in process memory (there are 2 workers). Data and final status commit in one transaction; failures are stored as client-safe messages.
+- Every job change goes through repository.update_job: the UPDATE and pg_notify in the same transaction. Receivers re-read the row; the payload is only the id.
+- Streams subscribe first, then read. Lost notifications are fine because every (re)connect re-reads. Don't add polling.
+- Known gap: no heartbeat/sweep yet, so a worker killed mid-job leaves the job running.
 
 ## Growth rules
 - New table: add it to app/db/models/<domain>.py, import it in models/__init__.py, then migrate.
@@ -50,12 +58,12 @@ Python 3.12, FastAPI (sync `def` endpoints), SQLAlchemy 2.0 (declarative models,
 - Host python3 may not be 3.12: `uv venv --python 3.12 .venv && uv pip install -r requirements-dev.txt`.
 
 ## Commands
-- `docker compose up --build` (runs `alembic upgrade head`, then the API on :8000, docs at /docs)
+- `docker compose up --build` (runs `alembic upgrade head`, then the API on :8000 with 2 workers, docs at /docs; the page on :8088)
 - `docker compose run --rm -v "$PWD:/code" api alembic revision --autogenerate -m "..."` (the mount writes the new file into the repo)
 - `docker compose run --rm api alembic upgrade head | downgrade -1 | current | check`
 - `make docs` (regenerate the ER diagram); `docker compose down -v` (reset the database)
 
 ## Docs
 - Keep docs/ (hand-written HTML, opens offline) and this file in sync when structure, endpoints or workflow change.
-- docs/ is a course: Foundations pages are generic; project pages describe this code. walkthrough.html quotes app files with line numbers: update it when a quoted file changes. Tutorial and recipe code is example code, not in the repo.
+- docs/ is a course: Foundations pages are generic; project pages describe this code. walkthrough.html quotes app (and web/) files with line numbers: update it when a quoted file changes. Tutorial and recipe code is example code, not in the repo.
 - Diagrams: hand-drawn inline SVG styled by docs/assets/style.css (`d-*` classes, no colours in the SVG), except the ER diagram, which is generated Mermaid. Update a diagram when what it shows changes.

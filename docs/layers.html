@@ -97,7 +97,7 @@ def get_thing(key: str, service: ThingServiceDep) -&gt; StoredThing:
 <ul>
   <li><strong>Does</strong>: declare the route, receive validated input, call <strong>one</strong> service method, return the result.</li>
   <li><strong>Doesn't</strong>: SQL, transactions, business <code>if</code>s, loops over data, logging (the service logs), <code>try/except</code> for domain errors (the handler maps them).</li>
-  <li><strong>Rules</strong>: plain <code>def</code>; service via <code>Depends</code>; a <code>response_model</code> on every route; <code>status_code=201</code> for creates and 204 for deletes; let domain errors propagate to the handler in <code>app/main.py</code>.</li>
+  <li><strong>Rules</strong>: plain <code>def</code> (the one exception: a streaming endpoint such as the job's event stream, which is <code>async def</code> so an open stream doesn't hold a thread); service via <code>Depends</code>; a <code>response_model</code> on every route; <code>status_code=201</code> for creates and 204 for deletes; let domain errors propagate to the handler in <code>app/main.py</code>.</li>
   <li><strong>Size check</strong>: if an endpoint body is longer than about ten lines, something in it belongs in the service.</li>
 </ul>
 
@@ -418,7 +418,7 @@ app/main.py                @app.exception_handler(DomainError)                th
   <figcaption>The service says what went wrong; the router doesn't look; the handler alone chooses the status. Only a bug reaches the 500 path.</figcaption>
 </figure>
 
-<p>The router after the change: each endpoint is a direct service call.</p>
+<p>The router after the change: each endpoint is a direct service call. (Since then <code>POST /ingest</code> creates a background job and answers 202, still without a <code>try/except</code>.)</p>
 <pre><code>@router.post("/ingest", response_model=IngestResult)
 def ingest(req: IngestRequest, service: ...) -&gt; IngestResult:
     return service.ingest_file(req.file_path, req.source)</code></pre>
@@ -460,28 +460,27 @@ def domain_error_handler(request: Request, exc: DomainError) -&gt; JSONResponse:
 <ul>
   <li>Only the service knows that a unique violation <em>on this insert</em> means "this instrument already exists for this source". A global <code>IntegrityError</code> handler would have to guess, and would turn a bug (a different constraint, say a <code>CHECK</code>) into a polite 409 instead of a visible 500.</li>
   <li>The translation sits inside the savepoint, so the caller's transaction stays usable (<a href="#transactions">the savepoint trap</a>).</li>
-  <li>The service writes the client message and logs the raw database text. Here is a real duplicate ingest:</li>
+  <li>The service writes the client message and logs the raw database text. Here is a real duplicate ingest job:</li>
 </ul>
 <pre><code>ERROR   app.instrument.service: Duplicate instrument, savepoint rolled back: duplicate key value violates unique constraint "uq_instrument_source_isin_source"
-DETAIL:  Key (isin, source)=(AU0000ACGB01, VENDOR_A) already exists.
-ERROR   app.instrument.service: Ingest rolled back, nothing inserted
-WARNING app.main: POST /ingest -&gt; 409 DuplicateInstrument: Instrument already exists for this source: source=VENDOR_A
+DETAIL:  Key (isin, source)=(AU00BD000011, VENDOR_C) already exists.
+WARNING app.instrument.service: Ingest job failed: job_id=3fe1d320-… error=Instrument already exists for this source: source=VENDOR_C
 
-HTTP 409 {"detail": "Instrument already exists for this source: source=VENDOR_A"}</code></pre>
-<p>The client gets identifiers it can act on; the constraint name and SQL detail stay in the log. <strong>Never put raw database messages in a domain error.</strong> They expose the schema, and they change between versions and locales.</p>
+GET /ingest/jobs/3fe1d320-…  →  {..., "status": "failed", "error": "Instrument already exists for this source: source=VENDOR_C"}</code></pre>
+<p>The same message would be the <code>detail</code> of a 409 if a request raised the error; since ingest became a background job, it is stored as the job's <code>error</code> instead. Either way the client gets identifiers it can act on; the constraint name and SQL detail stay in the log. <strong>Never put raw database messages in a domain error.</strong> They expose the schema, and they change between versions and locales.</p>
 
 <h3 id="status-codes">Status codes in this app</h3>
 <table>
   <tr><th>Code</th><th>Meaning</th><th>Here</th></tr>
-  <tr><td>200</td><td>OK: a read, or an update returning the new state</td><td><code>GET /instruments/…</code>, <code>POST /ingest</code></td></tr>
+  <tr><td>200</td><td>OK: a read, or an update returning the new state</td><td><code>GET /instruments/…</code>, <code>GET /ingest/jobs/…</code></td></tr>
   <tr><td>201</td><td>Created something</td><td>a create endpoint (<code>POST /prices</code> in the tutorial)</td></tr>
-  <tr><td>202</td><td>Accepted: will be processed later</td><td>a future queued ingest that returns before the work is done</td></tr>
+  <tr><td>202</td><td>Accepted: will be processed later</td><td><code>POST /ingest</code>: the job is recorded, the work runs in the background</td></tr>
   <tr><td>204</td><td>Done, nothing to return</td><td>a delete (<a href="recipes.html#delete">recipe</a>)</td></tr>
   <tr><td>400</td><td>Bad request that fits no more specific code</td><td>a bare <code>DomainError</code></td></tr>
   <tr><td>401</td><td>Not authenticated: no or bad credentials</td><td>an auth dependency, when added</td></tr>
   <tr><td>403</td><td>Authenticated, but not allowed</td><td>a new kind (<code>Forbidden</code>), when needed</td></tr>
   <tr><td>404</td><td><strong>The URL addresses something that doesn't exist</strong></td><td><code>InstrumentNotFound</code> on <code>GET /instruments/{source}/{isin}</code>; unknown routes</td></tr>
-  <tr><td>409</td><td><strong>Clashes with stored data</strong>: a duplicate, a file already loaded</td><td><code>DuplicateInstrument</code></td></tr>
+  <tr><td>409</td><td><strong>Clashes with stored data</strong>: a duplicate, a file already loaded</td><td><code>DuplicateInstrument</code> raised in a request (in an ingest job it ends the job <code>failed</code> instead)</td></tr>
   <tr><td>413</td><td>Payload too large</td><td>an upload limit, if files are ever posted</td></tr>
   <tr><td>422</td><td><strong>Well-formed, but breaks a rule or refers to missing data</strong></td><td>FastAPI validation (list <code>detail</code>); <code>InvalidInput</code>, e.g. a price for an unknown ISIN</td></tr>
   <tr><td>429</td><td>Too many requests; retry after the <code>Retry-After</code> header</td><td>rate limiting, if added</td></tr>

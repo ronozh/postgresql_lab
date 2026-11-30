@@ -49,7 +49,7 @@
     </nav>
     <main>
 <h1>Data model</h1>
-<p class="lead">One table today. The diagram below is generated from the models, so it always matches the code.</p>
+<p class="lead">Two tables today: the instruments as received, and the ingest jobs that load them. The diagram below is generated from the models, so it always matches the code.</p>
 <p class="background"><strong>Background:</strong> <a href="sqlalchemy.html#models">SQLAlchemy and models</a> explains how to write model files and choose column types.</p>
 
 <pre class="mermaid" id="erd">Loading the ER diagram from assets/erd.js…</pre>
@@ -69,7 +69,25 @@
 <h3>Constraints</h3>
 <ul>
   <li><code>pk_instrument_source</code>: primary key on <code>id</code>.</li>
-  <li><code>uq_instrument_source_isin_source</code>: unique on <code>(isin, source)</code>. One row per ISIN per vendor; the same ISIN from another vendor is a separate row, so sources can be compared later. This is what makes a repeated ingest fail with 409.</li>
+  <li><code>uq_instrument_source_isin_source</code>: unique on <code>(isin, source)</code>. One row per ISIN per vendor; the same ISIN from another vendor is a separate row, so sources can be compared later. This is what makes a repeated ingest fail: the job ends <code>failed</code> and inserts nothing.</li>
+</ul>
+
+<h2>ingest_job</h2>
+<p>One row per requested ingest: which file, its status and its progress. <code>POST /ingest</code> creates it; the background job updates it; the event stream reads it (<a href="request-lifecycle.html">Request lifecycle</a>). Defined in <code>app/db/models/instrument.py</code> as <code>class IngestJob(Base)</code>. The row is the only truth about a job: no worker process keeps job state in memory.</p>
+<table>
+  <tr><th>Column</th><th>Type</th><th>Null</th><th>Notes</th></tr>
+  <tr><td><code>id</code></td><td><code>uuid</code></td><td>no</td><td>Primary key, server default <code>gen_random_uuid()</code> (built into Postgres 13+). A UUID rather than a counter, because job ids appear in URLs: no guessing other ids, no leaking how many jobs exist.</td></tr>
+  <tr><td><code>source</code>, <code>file_path</code></td><td><code>text</code></td><td>no</td><td>From the request. The job reads them back from the row, so it needs only its id.</td></tr>
+  <tr><td><code>status</code></td><td><code>text</code></td><td>no</td><td><code>queued</code> → <code>running</code> → <code>succeeded</code> or <code>failed</code>, enforced by a check constraint.</td></tr>
+  <tr><td><code>rows_total</code></td><td><code>integer</code></td><td>yes</td><td>Valid rows in the file; NULL until it has been parsed.</td></tr>
+  <tr><td><code>rows_processed</code></td><td><code>integer</code></td><td>no</td><td>Progress, server default 0.</td></tr>
+  <tr><td><code>error</code></td><td><code>text</code></td><td>yes</td><td>Why a failed job failed, in words safe to show a user. Never raw database text.</td></tr>
+  <tr><td><code>created_at</code></td><td><code>timestamptz</code></td><td>no</td><td>Server default <code>now()</code>.</td></tr>
+</table>
+<h3>Constraints</h3>
+<ul>
+  <li><code>pk_ingest_job</code>: primary key on <code>id</code>.</li>
+  <li><code>ck_ingest_job_status</code>: <code>status IN ('queued', 'running', 'succeeded', 'failed')</code>. A text column with a check constraint rather than a Postgres <code>ENUM</code> type: adding a state later is a one-line migration, while altering an enum is awkward.</li>
 </ul>
 
 <h2>Naming convention</h2>
@@ -80,7 +98,7 @@
   <tr><td>unique</td><td><code>uq_%(table_name)s_%(column_0_N_name)s</code></td><td><code>uq_instrument_source_isin_source</code></td></tr>
   <tr><td>index</td><td><code>ix_%(table_name)s_%(column_0_N_name)s</code></td><td>-</td></tr>
   <tr><td>foreign key</td><td><code>fk_%(table_name)s_%(column_0_name)s_%(referred_table_name)s</code></td><td>-</td></tr>
-  <tr><td>check</td><td><code>ck_%(table_name)s_%(constraint_name)s</code></td><td>-</td></tr>
+  <tr><td>check</td><td><code>ck_%(table_name)s_%(constraint_name)s</code></td><td><code>ck_ingest_job_status</code> (from <code>name="status"</code>)</td></tr>
 </table>
 <p>Why: without a convention Postgres invents names (<code>instrument_source_pkey</code>), and a later migration that drops or alters a constraint has to guess them, which breaks when environments differ. <code>column_0_N_name</code> joins all the key's columns.</p>
 

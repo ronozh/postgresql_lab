@@ -69,7 +69,7 @@
 <pre><code># app/instrument/router.py
 router = APIRouter(tags=["instrument"])
 
-@router.post("/ingest", response_model=IngestResult)
+@router.post("/ingest", status_code=202, response_model=IngestAccepted)
 def ingest(...): ...
 
 # app/main.py
@@ -207,8 +207,8 @@ def domain_error_handler(request: Request, exc: DomainError) -&gt; JSONResponse:
 <h2>Best practices</h2>
 <ul>
   <li><strong>Thin endpoints.</strong> Parse, call one service method, return; errors go to the exception handler. If an endpoint has an <code>if</code> about business rules or touches SQL, move that into the service. See <a href="layers.html">Writing each layer</a>.</li>
-  <li><strong>A request schema and a response schema per endpoint</strong> (<code>IngestRequest</code>, <code>IngestResult</code>), never the table model. The API contract and the table then evolve independently.</li>
-  <li><strong>Plain <code>def</code></strong> unless everything inside is truly async (see <a href="uvicorn.html">uvicorn</a>).</li>
+  <li><strong>A request schema and a response schema per endpoint</strong> (<code>IngestRequest</code>, <code>IngestAccepted</code>), never the table model. The API contract and the table then evolve independently.</li>
+  <li><strong>Plain <code>def</code></strong> unless everything inside is truly async (see <a href="uvicorn.html">uvicorn</a>). Long-lived streams are the classic case for <code>async def</code>: this project's job event stream is one.</li>
   <li><strong>Let types validate.</strong> Constraints in the signature or schema, not hand-written <code>if not x: raise HTTPException(400)</code>.</li>
   <li><strong>Resource-style paths</strong>: nouns, plural, identifiers in the path (<code>/instruments/{source}/{isin}</code>), filters and paging in the query (<code>?source=VENDOR_A&amp;limit=50</code>). Methods carry the verb.</li>
   <li><strong>Correct status codes</strong>: 200 read/update, 201 created, 204 deleted, 400/422 bad input, 404 missing, 409 conflict with existing state, 500 bug, 503 dependency down.</li>

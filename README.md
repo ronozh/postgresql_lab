@@ -1,9 +1,12 @@
 # postgresql_lab
 
-A learning project: `POST /ingest` reads a JSONL file of bonds and writes the
-rows into PostgreSQL, and `GET /instruments/{source}/{isin}` reads one back.
-It runs on FastAPI (sync), SQLAlchemy 2.0 (declarative models, Core-style
-statements), psycopg 3, Alembic and Docker Compose.
+A learning project: `POST /ingest` starts a background job that reads a JSONL
+file of bonds and writes the rows into PostgreSQL, a small React page shows
+the job's status and progress live, and `GET /instruments/{source}/{isin}`
+reads a row back. It runs on FastAPI (sync, plus one async event stream),
+SQLAlchemy 2.0 (declarative models, Core-style statements), psycopg 3,
+Alembic, Postgres LISTEN/NOTIFY, React + Vite behind nginx, and Docker
+Compose.
 
 **Full documentation:** open [`docs/index.html`](docs/index.html) in a
 browser. It works offline and is written as a course:
@@ -24,7 +27,24 @@ docker compose up --build
 ```
 
 On startup the `api` container runs `alembic upgrade head`, then starts the
-API on http://localhost:8000. Interactive docs are at `/docs`.
+API on http://localhost:8000 with two worker processes. Interactive docs are
+at `/docs`. The `web` container serves the page on **http://localhost:8088**
+(nginx; it also forwards `/ingest` to the API).
+
+### Watch an ingest live
+
+Open http://localhost:8088, keep `/data/bonds_100.jsonl` (100 instruments)
+and a source, and click **Start**. The status goes Queued → Ingesting… with
+a progress bar → Complete in about 10 s (Compose sets
+`INGEST_SIMULATED_DELAY_PER_ROW_SECONDS: "0.1"`). Start the same file and
+source again and it ends **Failed**: "Instrument already exists for this
+source".
+
+How it works: the POST records an `ingest_job` row and answers 202; a
+background task does the work, committing each status change with
+`pg_notify`; each worker's single `LISTEN` connection passes notifications to
+the open Server-Sent Events streams, which re-read the row and push it to the
+browser. Details: docs → Request lifecycle.
 
 > **Coming from iteration 1?** Run `docker compose down -v` first. The old
 > volume holds a table made by `create_all` with no Alembic version, so the
@@ -35,10 +55,18 @@ API on http://localhost:8000. Interactive docs are at `/docs`.
 curl -s localhost:8000/health
 # {"status":"ok","database":"ok"}
 
-curl -s -X POST localhost:8000/ingest \
+curl -s -i -X POST localhost:8000/ingest \
   -H 'Content-Type: application/json' \
   -d '{"file_path": "/data/bonds.jsonl", "source": "VENDOR_A"}'
-# {"lines_read":10,"rows_inserted":10,"lines_failed":0}
+# HTTP/1.1 202 Accepted
+# location: /ingest/jobs/<job_id>
+# {"job_id":"<job_id>","status":"queued"}
+
+curl -s localhost:8000/ingest/jobs/<job_id>          # the job's state
+curl -s -N localhost:8000/ingest/jobs/<job_id>/events  # the same, live (SSE)
+# data: {"job_id":"…","status":"running","rows_total":10,"rows_processed":4,…}
+# …
+# data: {"job_id":"…","status":"succeeded","rows_total":10,"rows_processed":10,…}
 ```
 
 `/data` is `./data` from this repo, mounted read-only into the container.
@@ -67,10 +95,11 @@ curl -s localhost:8000/instruments/VENDOR_B/AU0000ACGB03
 ### Ingesting the same file twice fails, and that's correct
 
 ```bash
-# same request again
-# HTTP 409 {"detail":"Instrument already exists for this source: source=VENDOR_A"}
+# same request again: 202, but the job ends failed
+curl -s localhost:8000/ingest/jobs/<job_id>
+# {…,"status":"failed",…,"error":"Instrument already exists for this source: source=VENDOR_A",…}
 
-docker compose logs api   # the raw Postgres error is in the log, not the response:
+docker compose logs api   # the raw Postgres error is in the log, not the job:
 # ERROR app.instrument.service: Duplicate instrument, savepoint rolled back: duplicate key value
 #   violates unique constraint "uq_instrument_source_isin_source"
 #   DETAIL:  Key (isin, source)=(AU0000ACGB01, VENDOR_A) already exists.
@@ -81,8 +110,9 @@ docker compose logs api   # the raw Postgres error is in the log, not the respon
 - Postgres stops at the first violation and fails the transaction. It
   reports only the first clashing key, and that goes to the log: the client
   gets a clean message, never raw database text (constraint names, SQL).
-- The whole batch is one transaction (`engine.begin()` in the service), so
-  it all rolls back: the table still has exactly 10 rows.
+- The rows and the job's final status are one transaction (`engine.begin()`
+  in `run_ingest_job`), so it all rolls back: the table still has exactly 10
+  rows, and a separate transaction marks the job `failed`.
 - Identity values used by the failed insert are not given back (sequences
   ignore rollbacks), so the next successful insert has a gap in `id`. That
   is expected. Never rely on ids being contiguous.
@@ -96,8 +126,12 @@ database volume.
 ### After changing the code
 
 ```bash
-docker compose up --build -d   # rebuild the image; the data volume is kept
+docker compose up --build -d   # rebuild the images; the data volume is kept
 ```
+
+This also rebuilds the page: `web/Dockerfile` runs `npm ci` and `npm run
+build` (type check + Vite build) inside the image, so Node is only needed on
+your machine to type-check locally (`cd web && npm install && npm run build`).
 
 The running container keeps its old image until you rebuild, so a new
 endpoint answers `{"detail":"Not Found"}` until then (`curl -s` hides the
@@ -114,15 +148,18 @@ Troubleshooting.
 
 ```
 app/
-  main.py              create the app, include routers, the domain-error handler, /health
-  core/                config, logging, errors (the error kinds)
-  db/                  base.py (Base + naming convention), engine.py, models/ (every table)
+  main.py              create the app (lifespan starts the listener), routers, the domain-error handler, /health
+  core/                config, logging, errors (the error kinds), sse (event-stream format)
+  db/                  base.py (Base + naming convention), engine.py, listener.py (one LISTEN
+                       connection per process), models/ (every table)
   instrument/          schemas, router, service, repository, reader, errors
 alembic/               env.py (one `import app.db.models`) + versions/
 scripts/entrypoint.sh  alembic upgrade head, then uvicorn
 scripts/gen_erd.py     ER diagram from the models (make docs)
 docs/                  offline HTML docs + generated erd.mmd
 tests/                 unit/<feature>/  api/<feature>/  integration/<feature>/  fixtures/<feature>/
+web/                   the page: Vite + React + TypeScript (src/), nginx.conf, Dockerfile (Node builds, nginx serves)
+data/                  sample files: bonds.jsonl (10), bonds_100.jsonl (100)
 ```
 
 Why this shape:
@@ -142,13 +179,16 @@ Why this shape:
   a kind from `app/core/errors.py` (`NotFound`, `Conflict`, `InvalidInput`),
   and one exception handler in `app/main.py` maps kinds to status codes:
   `InputFileNotFound` → 404, `DuplicateInstrument` → 409,
-  `InstrumentNotFound` → 404. A router that forgot another feature's error
-  would otherwise turn it into a 500.
+  `InstrumentNotFound` and `IngestJobNotFound` → 404. A router that forgot
+  another feature's error would otherwise turn it into a 500. Endpoints are
+  plain `def`, except the job's event stream: an `async def`, so an open
+  stream doesn't hold one of the thread pool's threads for the whole job.
 - **Service: business flow and the transaction boundary.** Each write has an
   outer method that owns `with engine.begin() as conn:` (one business action =
   one transaction) and an inner method that takes the caller's `Connection` and
-  never commits (`ingest_file` → `ingest_rows`), so another service can include
-  it in its own transaction. It raises domain errors, never `HTTPException`, so
+  never commits (`run_ingest_job` and `ingest_file` → `ingest_rows`), so another
+  service can include it in its own transaction. `run_ingest_job` puts the rows
+  and the job's `succeeded` status in one transaction. It raises domain errors, never `HTTPException`, so
   a CLI or batch job could reuse it.
 - **Repository: SQL only.** Plain functions that take a `Connection`, run
   statements and never commit. This is the only file to change when trying
@@ -314,18 +354,20 @@ uv pip install -r requirements-dev.txt
 .venv/bin/pytest -m "not integration"    # same as the first, by marker
 ```
 
-- **unit** (10): `read_jsonl()` on fixture files (valid, bad lines,
+- **unit** (13): `read_jsonl()` on fixture files (valid, bad lines,
   duplicates); the ER diagram is in sync with the models and renders types
   correctly; every table lives in `app/db/models/` and the package imports
-  every model module. No DB, no app.
-- **api** (15): FastAPI `TestClient` with the service replaced by a fake
+  every model module; the SSE wire format. No DB, no app.
+- **api** (20): FastAPI `TestClient` with the service replaced by a fake
   through `dependency_overrides`. Checks status codes, bodies and the
-  arguments passed to the service: `POST /ingest` (200, 404, 409, 422) and
-  `GET /instruments/{source}/{isin}` (200, 404). `test_error_handlers.py`
+  arguments passed to the service: `POST /ingest` (202 + `Location` + the
+  background run, 404, 422), `GET /ingest/jobs/{id}` (200, 404, 422), the
+  event stream with a fake listener (one event for a finished job, merged
+  notifications, 404) and `GET /instruments/{source}/{isin}` (200, 404). `test_error_handlers.py`
   checks the domain-error handler: each kind's status, the fallback 400, the
   `{"detail": ...}` shape, and that a crash's text never reaches the client.
   No DB.
-- **integration** (12): one `postgres:16` container per session
+- **integration** (20): one `postgres:16` container per session
   (testcontainers). `alembic upgrade head` runs against it, tables are
   truncated before each test, and the real service is used: ingest → 10
   rows; again → `DuplicateInstrument` and still 10 rows; other source → 20
@@ -333,5 +375,9 @@ uv pip install -r requirements-dev.txt
   while good rows go in; reading one row back, and `InstrumentNotFound` for an
   unknown ISIN or another source; the duplicate's client message holds no raw
   database text. The inner service methods join a caller's transaction: its
-  rollback undoes them, and a duplicate leaves it usable (savepoint). Plus a
-  test that runs `downgrade base` and then `upgrade head`.
+  rollback undoes them, and a duplicate leaves it usable (savepoint). Ingest
+  jobs: a job runs to `succeeded`, a duplicate ends `failed` with a clean
+  error, a missing file creates no job, every change is notified, and NOTIFY
+  is sent on commit only. The listener delivers a notification to its
+  subscriber, and an end-to-end test follows a running job's stream to
+  `succeeded`. Plus a test that runs `downgrade base` and then `upgrade head`.

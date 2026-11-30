@@ -165,30 +165,33 @@
 
 <h2>The idea that makes FastAPI click</h2>
 <p>You never call your endpoint. The framework does, and it decides <em>how</em> to call it by reading the function's signature. Look at the real endpoint:</p>
-<pre><code>@router.post("/ingest", response_model=IngestResult)
+<pre><code>@router.post("/ingest", status_code=status.HTTP_202_ACCEPTED, response_model=IngestAccepted)
 def ingest(
     req: IngestRequest,
+    response: Response,
+    background_tasks: BackgroundTasks,
     service: Annotated[InstrumentService, Depends(get_instrument_service)],
-) -&gt; IngestResult:</code></pre>
+) -&gt; IngestAccepted:</code></pre>
 <p>From these few lines FastAPI derives everything:</p>
 <ul>
   <li><code>@router.post("/ingest")</code>: register this function for <code>POST /ingest</code>.</li>
   <li><code>req: IngestRequest</code>: <code>IngestRequest</code> is a Pydantic model, so the argument comes from the <strong>JSON body</strong>. Parse it, validate it, and answer 422 if it doesn't fit.</li>
+  <li><code>response: Response</code> and <code>background_tasks: BackgroundTasks</code>: recognised by their type. FastAPI passes the response being built (to add a header) and a list of functions to run after the response is sent.</li>
   <li><code>Depends(get_instrument_service)</code>: call that function first and pass its result in. This is dependency injection.</li>
-  <li><code>response_model=IngestResult</code>: whatever the function returns is checked and serialised through this model.</li>
+  <li><code>status_code=202</code> and <code>response_model=IngestAccepted</code>: the success status, and the model whatever the function returns is checked and serialised through.</li>
   <li><code>def</code> (not <code>async def</code>): run it in a worker thread, so blocking calls are safe.</li>
   <li>And all of it is published as an OpenAPI schema, which powers <code>/docs</code>.</li>
 </ul>
 <div class="note"><strong>The function signature is the configuration.</strong> Type hints in FastAPI are not decoration: they decide where each value comes from, how it is validated, and what the documentation says. Learning FastAPI is mostly learning what each kind of parameter means. That is the <a href="fastapi.html">FastAPI</a> page.</div>
 
 <h2>Where your code runs</h2>
-<p>uvicorn runs <strong>one process</strong> with <strong>one event loop</strong> (a single thread that juggles many connections by switching between them whenever one is waiting). FastAPI then decides per function:</p>
+<p>Each uvicorn worker process (two in Compose) has <strong>one event loop</strong> (a single thread that juggles many connections by switching between them whenever one is waiting). FastAPI then decides per function:</p>
 <table>
   <tr><th>You write</th><th>It runs on</th><th>Safe to block (DB call, file read, <code>time.sleep</code>)?</th></tr>
   <tr><td><code>async def</code></td><td>the event loop thread itself</td><td><strong>No.</strong> A blocking call freezes every request in the process until it returns.</td></tr>
   <tr><td><code>def</code></td><td>a worker thread from a pool of 40</td><td>Yes. Only that thread waits.</td></tr>
 </table>
-<p>This project uses <code>def</code> everywhere, because SQLAlchemy with psycopg here is synchronous (blocking). That gives up to 40 requests running at once per process; the database pool (5 connections, plus up to 10 extra) is the next limit. <a href="uvicorn.html">uvicorn and ASGI</a> explains both, and when <code>async</code> would be worth it.</p>
+<p>This project uses <code>def</code> almost everywhere, because SQLAlchemy with psycopg here is synchronous (blocking). The one exception is the job's event stream, an <code>async def</code> that stays open for a whole job without holding a thread (<a href="request-lifecycle.html">Request lifecycle</a>). That gives up to 40 requests running at once per process; the database pool (5 connections, plus up to 10 extra) is the next limit. <a href="uvicorn.html">uvicorn and ASGI</a> explains both, and when <code>async</code> would be worth it.</p>
 
 <h2>Once at start-up, or on every request?</h2>
 <p>A frequent source of bugs is doing per-request work once, or start-up work on every request. In this codebase:</p>

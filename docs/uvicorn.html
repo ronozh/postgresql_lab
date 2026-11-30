@@ -191,7 +191,8 @@ async def async_bad():
 <p>Python runs only one thread of Python code at a time per process (the GIL), so one process uses about one CPU core for application code. To use more cores, run more processes:</p>
 <ul>
   <li><code>uvicorn app.main:app --workers 4</code> starts a manager and four worker processes sharing the port. Each worker has its <strong>own</strong> event loop, thread pool and engine (with its own connection pool).</li>
-  <li>In containers the usual choice is <strong>one process per container</strong> and more containers (replicas) behind a load balancer: the orchestrator restarts and scales them, and logs stay one stream per container. That is the shape this project uses.</li>
+  <li>In containers the usual choice is <strong>one process per container</strong> and more containers (replicas) behind a load balancer: the orchestrator restarts and scales them, and logs stay one stream per container.</li>
+  <li>This project runs <strong>two workers in one container</strong> (<code>WEB_CONCURRENCY: 2</code>, which uvicorn reads as <code>--workers</code>). That is deliberate: a job's POST and its event stream can land in different processes, which is exactly what Postgres <code>LISTEN/NOTIFY</code> handles and an in-memory queue would silently break (<a href="request-lifecycle.html">Request lifecycle</a>). Two replicas would behave the same way.</li>
 </ul>
 <div class="warn">Anything that must happen once (migrations) cannot run inside each worker or replica: they would race. That is why <code>alembic upgrade head</code> runs in <code>entrypoint.sh</code> <em>before</em> uvicorn starts, and why with several replicas it should become a separate job (see <a href="migrations.html">Migrations</a>).</div>
 
