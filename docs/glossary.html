@@ -182,7 +182,7 @@
   <dd>The layer that only runs SQL, on a Connection it is given, and never commits.</dd>
 
   <dt>Request id</dt>
-  <dd>An identifier given to each request (or taken from <code>X-Request-Id</code>) and put on every log line, to group a request's logs. See <a href="middleware.html">Middleware</a> and <a href="logging.html#request-id">Logging</a>.</dd>
+  <dd>An identifier given to each request (or taken from a well-formed incoming <code>X-Request-ID</code>, which nginx sends), returned in the <code>X-Request-ID</code> response header and put on every log line written while serving it, the request's background job included. <code>docker compose logs api | grep &lt;id&gt;</code> shows one ingest end to end. See <a href="middleware.html#request-id">Middleware</a> and <a href="logging.html#request-id">Logging</a>.</dd>
 
   <dt>response_model</dt>
   <dd>The schema FastAPI validates and filters an endpoint's return value through, and documents in OpenAPI. See <a href="fastapi.html">FastAPI</a>.</dd>

@@ -48,3 +48,13 @@ def test_unknown_instrument_is_404(client, fake_service):
     assert response.json() == {
         "detail": "Instrument not found: source=VENDOR_A isin=AU0000XXXX99"
     }
+
+
+def test_domain_error_log_line_carries_the_responses_request_id(client, fake_service, caplog):
+    fake_service.error = InstrumentNotFound("VENDOR_A", "AU0000XXXX99")
+
+    with caplog.at_level("WARNING", logger="app.main"):
+        response = client.get("/instruments/VENDOR_A/AU0000XXXX99")
+
+    [record] = [r for r in caplog.records if r.name == "app.main"]
+    assert record.request_id == response.headers["x-request-id"]

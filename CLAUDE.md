@@ -6,7 +6,7 @@ Learning project: ingest vendor instrument files (JSONL) into PostgreSQL. Keep i
 Python 3.12, FastAPI (sync `def` endpoints; the one exception is the async SSE stream), SQLAlchemy 2.0 (declarative models, Core-style statements; no ORM Session), psycopg 3, PostgreSQL 16 (incl. LISTEN/NOTIFY), Alembic, pydantic-settings, Docker Compose, pytest + testcontainers. Web page: React + Vite + TypeScript, served by nginx.
 
 ## Structure
-- app/core/: config, logging, errors (error kinds), sse (event-stream format). Imports nothing from features.
+- app/core/: config, logging, request_id (middleware + log record factory), errors (error kinds), sse (event-stream format). Imports nothing from features.
 - app/db/: base.py (Base + naming convention), engine.py (get_engine), listener.py (one LISTEN connection per process, fanned out to subscribers; started in the lifespan in main.py), models/ (all tables, one file per domain; models/__init__.py imports them all). Imports nothing from features.
 - web/: the React page (src/), nginx.conf (serves it, forwards /ingest to api) and its own Dockerfile. Separate compose service on :8088. No front-end tests yet (agreed); check it in a browser.
 - app/<feature>/: schemas, router, service, repository, reader, errors. Flat; split a file into a same-named subfolder only when it outgrows one file (e.g. reader.py -> parsers/ with one parser per vendor).
@@ -20,6 +20,11 @@ Python 3.12, FastAPI (sync `def` endpoints; the one exception is the async SSE s
 - Never expose raw DB messages to clients: domain error messages are client-facing; raw text goes to the log.
 - Add a new kind to app/core/errors.py only for a genuinely new HTTP category (with its status in STATUS_BY_KIND and a test).
 - Status codes: 404 = the URL addresses something that doesn't exist; 422 = body is well-formed but breaks a rule or refers to missing data (e.g. a price for an unknown ISIN); 409 = clashes with existing data (duplicate, file already loaded); 500 is never returned on purpose. Known exception: POST /ingest answers 404 for a missing file (kept for compatibility).
+
+## Logging
+- Every request gets an id (app/core/request_id.py): a pure ASGI middleware (not @app.middleware("http"), which interferes with streaming responses) reuses a well-formed incoming X-Request-ID (nginx sends $request_id) or generates one, keeps it in a ContextVar and returns it as X-Request-ID. Never log a raw client-supplied id.
+- A log record factory (not a filter) puts request_id on every record; the format prints [%(request_id)s], "-" outside a request. Background tasks run inside the request, so a job's lines carry the POST's id.
+- Known gap: Starlette's ServerErrorMiddleware is outside ours, so an unhandled 500 response has no X-Request-ID (its log line does).
 
 ## Connections
 - The pool is configured by env (DB_POOL_SIZE, DB_MAX_OVERFLOW, DB_POOL_TIMEOUT, DB_POOL_RECYCLE in app/core/config.py, passed to create_engine in app/db/engine.py, logged once per process). Tune with env, not code.

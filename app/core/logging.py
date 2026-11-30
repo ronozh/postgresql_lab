@@ -8,10 +8,14 @@ import logging
 import sys
 
 from app.core.config import get_settings
+from app.core.request_id import install_log_record_factory
 
 
 def setup_logging() -> None:
     settings = get_settings()
+    # Every record gets request_id (see app/core/request_id.py), so the
+    # format below can use it; "-" when no request is being served.
+    install_log_record_factory()
 
     # Configure once, at the root logger. Every module only calls
     # logging.getLogger(__name__) and inherits this format and level.
@@ -19,7 +23,7 @@ def setup_logging() -> None:
         level=settings.log_level.upper(),
         # %(name)s is the logger name, i.e. the module path
         # ("app.instrument.service", "sqlalchemy.engine.Engine").
-        format="%(asctime)s %(levelname)-7s %(name)s: %(message)s",
+        format="%(asctime)s %(levelname)-7s [%(request_id)s] %(name)s: %(message)s",
         # stdout, so `docker compose logs api` shows it.
         stream=sys.stdout,
         # force=True replaces any handler someone installed before us.

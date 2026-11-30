@@ -57,7 +57,7 @@
 
 <p>Files, in reading order:</p>
 <ol>
-  <li><a href="#config">app/core/config.py</a>, <a href="#logging">app/core/logging.py</a>, <a href="#core-errors">app/core/errors.py</a> and <a href="#sse">app/core/sse.py</a>: settings, logs, error kinds, the event-stream format</li>
+  <li><a href="#config">app/core/config.py</a>, <a href="#logging">app/core/logging.py</a>, <a href="#core-errors">app/core/errors.py</a> and <a href="#sse">app/core/sse.py</a>, <a href="#request-id">app/core/request_id.py</a>: settings, logs, error kinds, the event-stream format, the request id</li>
   <li><a href="#base">app/db/base.py</a>, <a href="#models">app/db/models/</a>, <a href="#engine">app/db/engine.py</a>, <a href="#listener">app/db/listener.py</a>: the database layer</li>
   <li><a href="#schemas">schemas.py</a>, <a href="#errors">errors.py</a>, <a href="#reader">reader.py</a>, <a href="#repository">repository.py</a>, <a href="#service">service.py</a>, <a href="#router">router.py</a>: the instrument feature</li>
   <li><a href="#main">app/main.py</a> and <a href="#entrypoint">scripts/entrypoint.sh</a>: start-up</li>
@@ -128,34 +128,40 @@
 <span class="ln"> 8</span>  import sys
 <span class="ln"> 9</span>
 <span class="ln">10</span>  from app.core.config import get_settings
-<span class="ln">11</span>
+<span class="ln">11</span>  from app.core.request_id import install_log_record_factory
 <span class="ln">12</span>
-<span class="ln">13</span>  def setup_logging() -&gt; None:
-<span class="ln">14</span>      settings = get_settings()
-<span class="ln">15</span>
-<span class="ln">16</span>      # Configure once, at the root logger. Every module only calls
-<span class="ln">17</span>      # logging.getLogger(__name__) and inherits this format and level.
-<span class="ln">18</span>      logging.basicConfig(
-<span class="ln">19</span>          level=settings.log_level.upper(),
-<span class="ln">20</span>          # %(name)s is the logger name, i.e. the module path
-<span class="ln">21</span>          # (&quot;app.instrument.service&quot;, &quot;sqlalchemy.engine.Engine&quot;).
-<span class="ln">22</span>          format=&quot;%(asctime)s %(levelname)-7s %(name)s: %(message)s&quot;,
-<span class="ln">23</span>          # stdout, so `docker compose logs api` shows it.
-<span class="ln">24</span>          stream=sys.stdout,
-<span class="ln">25</span>          # force=True replaces any handler someone installed before us.
-<span class="ln">26</span>          force=True,
-<span class="ln">27</span>      )
-<span class="ln">28</span>
-<span class="ln">29</span>      # SQL echo: instead of create_engine(echo=True), which attaches its own
-<span class="ln">30</span>      # handler and duplicates lines, raise SQLAlchemy&#x27;s logger to INFO so its
-<span class="ln">31</span>      # SQL goes through the handler and format above.
-<span class="ln">32</span>      if settings.sql_echo:
-<span class="ln">33</span>          logging.getLogger(&quot;sqlalchemy.engine&quot;).setLevel(logging.INFO)</code></pre>
+<span class="ln">13</span>
+<span class="ln">14</span>  def setup_logging() -&gt; None:
+<span class="ln">15</span>      settings = get_settings()
+<span class="ln">16</span>      # Every record gets request_id (see app/core/request_id.py), so the
+<span class="ln">17</span>      # format below can use it; &quot;-&quot; when no request is being served.
+<span class="ln">18</span>      install_log_record_factory()
+<span class="ln">19</span>
+<span class="ln">20</span>      # Configure once, at the root logger. Every module only calls
+<span class="ln">21</span>      # logging.getLogger(__name__) and inherits this format and level.
+<span class="ln">22</span>      logging.basicConfig(
+<span class="ln">23</span>          level=settings.log_level.upper(),
+<span class="ln">24</span>          # %(name)s is the logger name, i.e. the module path
+<span class="ln">25</span>          # (&quot;app.instrument.service&quot;, &quot;sqlalchemy.engine.Engine&quot;).
+<span class="ln">26</span>          format=&quot;%(asctime)s %(levelname)-7s [%(request_id)s] %(name)s: %(message)s&quot;,
+<span class="ln">27</span>          # stdout, so `docker compose logs api` shows it.
+<span class="ln">28</span>          stream=sys.stdout,
+<span class="ln">29</span>          # force=True replaces any handler someone installed before us.
+<span class="ln">30</span>          force=True,
+<span class="ln">31</span>      )
+<span class="ln">32</span>
+<span class="ln">33</span>      # SQL echo: instead of create_engine(echo=True), which attaches its own
+<span class="ln">34</span>      # handler and duplicates lines, raise SQLAlchemy&#x27;s logger to INFO so its
+<span class="ln">35</span>      # SQL goes through the handler and format above.
+<span class="ln">36</span>      if settings.sql_echo:
+<span class="ln">37</span>          logging.getLogger(&quot;sqlalchemy.engine&quot;).setLevel(logging.INFO)</code></pre>
 <ol class="lines">
   <li><span class="ln">L7</span> <code>import logging</code> inside a file named <code>logging.py</code> still imports the standard library, because imports are absolute (<a href="python.html">Python you will meet</a>).</li>
-  <li><span class="ln">L14</span> Reading settings here is what makes a missing <code>DATABASE_URL</code> stop the app at import time: <code>main.py</code> calls this first.</li>
-  <li><span class="ln">L18–27</span> One handler on the root logger; every module's logger propagates to it. <code>force=True</code> replaces handlers installed earlier, so this configuration always wins.</li>
-  <li><span class="ln">L32–33</span> SQL echo by raising one logger's level, so SQL lines use the same handler and format. The <a href="logging.html">Logging</a> page explains the tree, and why uvicorn's lines still look different.</li>
+  <li><span class="ln">L15</span> Reading settings here is what makes a missing <code>DATABASE_URL</code> stop the app at import time: <code>main.py</code> calls this first.</li>
+  <li><span class="ln">L18</span> Install the record factory first, so every record has <code>request_id</code> before any handler formats one (<a href="logging.html#request-id">why a factory</a>).</li>
+  <li><span class="ln">L22–31</span> One handler on the root logger; every module's logger propagates to it. <code>force=True</code> replaces handlers installed earlier, so this configuration always wins.</li>
+  <li><span class="ln">L26</span> <code>[%(request_id)s]</code> in the format: the current request's id, or <code>-</code> outside a request.</li>
+  <li><span class="ln">L36–37</span> SQL echo by raising one logger's level, so SQL lines use the same handler and format. The <a href="logging.html">Logging</a> page explains the tree, and why uvicorn's lines still look different.</li>
 </ol>
 
 <h2 id="core-errors">app/core/errors.py: kinds of business error</h2>
@@ -212,6 +218,99 @@
   <li><span class="ln">L1–6</span> Server-Sent Events are plain text over one long HTTP response, so a dozen lines replace a library.</li>
   <li><span class="ln">L10</span> A line starting with <code>:</code> is a comment. EventSource ignores it, which makes it the cheapest way to keep a quiet connection from being closed by a proxy.</li>
   <li><span class="ln">L13–16</span> One event: each line of data prefixed with <code>data: </code>, then a blank line. A bare newline inside the data would end the field early, so every line is prefixed (<code>tests/unit/test_sse.py</code>).</li>
+</ol>
+
+<h2 id="request-id">app/core/request_id.py: one id per request</h2>
+<p class="file"><code>app/core/request_id.py</code></p>
+<pre class="listing"><code><span class="ln"> 1</span>  &quot;&quot;&quot;A request id on every response and every log line written while serving it.
+<span class="ln"> 2</span>
+<span class="ln"> 3</span>  With two workers, background jobs and long event streams, log lines from
+<span class="ln"> 4</span>  different requests interleave. One id per request, on each line and in the
+<span class="ln"> 5</span>  X-Request-ID response header, lets you follow one ingest from its POST to
+<span class="ln"> 6</span>  the end of its job in `docker compose logs api`.
+<span class="ln"> 7</span>
+<span class="ln"> 8</span>  Two pieces:
+<span class="ln"> 9</span>  - RequestIdMiddleware, a pure ASGI middleware, picks the id and keeps it in
+<span class="ln">10</span>    a ContextVar for the duration of the request (background tasks included:
+<span class="ln">11</span>    they run inside the request).
+<span class="ln">12</span>  - A log record factory copies the ContextVar onto every record.
+<span class="ln">13</span>  &quot;&quot;&quot;
+<span class="ln">14</span>
+<span class="ln">15</span>  import logging
+<span class="ln">16</span>  import re
+<span class="ln">17</span>  import uuid
+<span class="ln">18</span>  from contextvars import ContextVar
+<span class="ln">19</span>
+<span class="ln">20</span>  # &quot;-&quot; outside a request: start-up, the listener, anything not serving one.
+<span class="ln">21</span>  request_id_var: ContextVar[str] = ContextVar(&quot;request_id&quot;, default=&quot;-&quot;)
+<span class="ln">22</span>
+<span class="ln">23</span>  # What we accept from a client or proxy. Anything else is replaced, because
+<span class="ln">24</span>  # the id is written into log lines: a raw client string could forge lines
+<span class="ln">25</span>  # (log injection) or flood them.
+<span class="ln">26</span>  _VALID_ID = re.compile(r&quot;[A-Za-z0-9._-]{1,64}&quot;)
+<span class="ln">27</span>
+<span class="ln">28</span>
+<span class="ln">29</span>  def _choose_id(headers: list[tuple[bytes, bytes]]) -&gt; str:
+<span class="ln">30</span>      incoming = dict(headers).get(b&quot;x-request-id&quot;, b&quot;&quot;).decode(&quot;latin-1&quot;)
+<span class="ln">31</span>      # fullmatch: a &quot;$&quot; anchor would still accept a trailing newline.
+<span class="ln">32</span>      return incoming if _VALID_ID.fullmatch(incoming) else uuid.uuid4().hex
+<span class="ln">33</span>
+<span class="ln">34</span>
+<span class="ln">35</span>  class RequestIdMiddleware:
+<span class="ln">36</span>      &quot;&quot;&quot;Pure ASGI, on purpose: @app.middleware(&quot;http&quot;) (BaseHTTPMiddleware)
+<span class="ln">37</span>      wraps the response in its own stream, which gets in the way of streaming
+<span class="ln">38</span>      responses such as the job event stream.&quot;&quot;&quot;
+<span class="ln">39</span>
+<span class="ln">40</span>      def __init__(self, app):
+<span class="ln">41</span>          self.app = app
+<span class="ln">42</span>
+<span class="ln">43</span>      async def __call__(self, scope, receive, send):
+<span class="ln">44</span>          if scope[&quot;type&quot;] != &quot;http&quot;:
+<span class="ln">45</span>              await self.app(scope, receive, send)
+<span class="ln">46</span>              return
+<span class="ln">47</span>
+<span class="ln">48</span>          request_id = _choose_id(scope[&quot;headers&quot;])
+<span class="ln">49</span>
+<span class="ln">50</span>          async def send_with_id(message):
+<span class="ln">51</span>              if message[&quot;type&quot;] == &quot;http.response.start&quot;:
+<span class="ln">52</span>                  headers = [*message.get(&quot;headers&quot;, []), (b&quot;x-request-id&quot;, request_id.encode())]
+<span class="ln">53</span>                  message = {**message, &quot;headers&quot;: headers}
+<span class="ln">54</span>              await send(message)
+<span class="ln">55</span>
+<span class="ln">56</span>          token = request_id_var.set(request_id)
+<span class="ln">57</span>          try:
+<span class="ln">58</span>              await self.app(scope, receive, send_with_id)
+<span class="ln">59</span>          finally:
+<span class="ln">60</span>              request_id_var.reset(token)
+<span class="ln">61</span>
+<span class="ln">62</span>
+<span class="ln">63</span>  def install_log_record_factory() -&gt; None:
+<span class="ln">64</span>      &quot;&quot;&quot;Give every LogRecord a request_id attribute. Safe to call twice.
+<span class="ln">65</span>
+<span class="ln">66</span>      A record factory rather than a logging.Filter: a filter on a logger
+<span class="ln">67</span>      doesn&#x27;t run for records propagated from child loggers, while the factory
+<span class="ln">68</span>      covers every record, from our code, libraries and pytest&#x27;s caplog alike.
+<span class="ln">69</span>      &quot;&quot;&quot;
+<span class="ln">70</span>      previous = logging.getLogRecordFactory()
+<span class="ln">71</span>      if getattr(previous, &quot;adds_request_id&quot;, False):
+<span class="ln">72</span>          return
+<span class="ln">73</span>
+<span class="ln">74</span>      def factory(*args, **kwargs):
+<span class="ln">75</span>          record = previous(*args, **kwargs)
+<span class="ln">76</span>          record.request_id = request_id_var.get()
+<span class="ln">77</span>          return record
+<span class="ln">78</span>
+<span class="ln">79</span>      factory.adds_request_id = True
+<span class="ln">80</span>      logging.setLogRecordFactory(factory)</code></pre>
+<ol class="lines">
+  <li><span class="ln">L1–13</span> Why: with two workers, background jobs and event streams, lines from different requests interleave; one id on each line and in the response header ties one ingest together, POST to job end.</li>
+  <li><span class="ln">L21</span> The <code>ContextVar</code>: one value per request, even with many in flight. <code>"-"</code> when none is being served (start-up, the listener).</li>
+  <li><span class="ln">L26–32</span> Accept a caller's id (nginx sends its own) only if it is short and plain; otherwise generate one. The id goes into log lines, so an arbitrary client string would allow log injection. <code>fullmatch</code>, because a <code>$</code> anchor still accepts a trailing newline.</li>
+  <li><span class="ln">L35–38</span> A pure ASGI class, not <code>@app.middleware("http")</code>, which would get in the way of the streaming event endpoint (<a href="middleware.html#request-id">Middleware</a>).</li>
+  <li><span class="ln">L44–46</span> Lifespan and websocket scopes pass through untouched.</li>
+  <li><span class="ln">L50–54</span> Wrap <code>send</code>: add <code>X-Request-ID</code> to the response's headers as they go out.</li>
+  <li><span class="ln">L56–60</span> Set the variable around the whole request, background tasks included (they run inside it), and always reset it.</li>
+  <li><span class="ln">L63–80</span> The record factory: wraps whatever factory was installed, adds <code>request_id</code> to every new record, and is safe to install twice. A factory rather than a filter, because a logger's filter doesn't see propagated records and a handler's filter covers only that handler (<a href="logging.html#request-id">Logging</a>).</li>
 </ol>
 
 <h2 id="base">app/db/base.py: Base and naming convention</h2>
@@ -1199,82 +1298,87 @@
 <span class="ln">17</span>  from app.core.config import get_settings
 <span class="ln">18</span>  from app.core.errors import Conflict, DomainError, InvalidInput, NotFound
 <span class="ln">19</span>  from app.core.logging import setup_logging
-<span class="ln">20</span>  from app.db.engine import get_engine
-<span class="ln">21</span>  from app.db.listener import Listener
-<span class="ln">22</span>  from app.instrument.repository import INGEST_JOB_CHANNEL
-<span class="ln">23</span>  from app.instrument.router import router as instrument_router
-<span class="ln">24</span>
-<span class="ln">25</span>  # Also loads settings, so a missing DATABASE_URL stops the app at startup.
-<span class="ln">26</span>  setup_logging()
-<span class="ln">27</span>  log = logging.getLogger(__name__)
-<span class="ln">28</span>
+<span class="ln">20</span>  from app.core.request_id import RequestIdMiddleware
+<span class="ln">21</span>  from app.db.engine import get_engine
+<span class="ln">22</span>  from app.db.listener import Listener
+<span class="ln">23</span>  from app.instrument.repository import INGEST_JOB_CHANNEL
+<span class="ln">24</span>  from app.instrument.router import router as instrument_router
+<span class="ln">25</span>
+<span class="ln">26</span>  # Also loads settings, so a missing DATABASE_URL stops the app at startup.
+<span class="ln">27</span>  setup_logging()
+<span class="ln">28</span>  log = logging.getLogger(__name__)
 <span class="ln">29</span>
-<span class="ln">30</span>  @asynccontextmanager
-<span class="ln">31</span>  async def lifespan(app: FastAPI) -&gt; AsyncIterator[None]:
-<span class="ln">32</span>      # One LISTEN connection per worker process, shared by all its open
-<span class="ln">33</span>      # streams. It connects in the background: start-up doesn&#x27;t wait for it.
-<span class="ln">34</span>      listener = Listener(get_settings().database_url, INGEST_JOB_CHANNEL)
-<span class="ln">35</span>      await listener.start()
-<span class="ln">36</span>      app.state.listener = listener
-<span class="ln">37</span>      yield
-<span class="ln">38</span>      await listener.stop()
-<span class="ln">39</span>
+<span class="ln">30</span>
+<span class="ln">31</span>  @asynccontextmanager
+<span class="ln">32</span>  async def lifespan(app: FastAPI) -&gt; AsyncIterator[None]:
+<span class="ln">33</span>      # One LISTEN connection per worker process, shared by all its open
+<span class="ln">34</span>      # streams. It connects in the background: start-up doesn&#x27;t wait for it.
+<span class="ln">35</span>      listener = Listener(get_settings().database_url, INGEST_JOB_CHANNEL)
+<span class="ln">36</span>      await listener.start()
+<span class="ln">37</span>      app.state.listener = listener
+<span class="ln">38</span>      yield
+<span class="ln">39</span>      await listener.stop()
 <span class="ln">40</span>
-<span class="ln">41</span>  # No schema work here: Alembic owns the schema. scripts/entrypoint.sh runs
-<span class="ln">42</span>  # `alembic upgrade head` before uvicorn starts.
-<span class="ln">43</span>  app = FastAPI(title=&quot;postgresql_lab&quot;, lifespan=lifespan)
-<span class="ln">44</span>  app.include_router(instrument_router)
-<span class="ln">45</span>
-<span class="ln">46</span>  # The one place that turns business errors into status codes. Order matters:
-<span class="ln">47</span>  # the first kind the error is an instance of wins, so list the most specific
-<span class="ln">48</span>  # first if kinds ever subclass each other.
-<span class="ln">49</span>  STATUS_BY_KIND: dict[type[DomainError], int] = {
-<span class="ln">50</span>      NotFound: 404,
-<span class="ln">51</span>      Conflict: 409,
-<span class="ln">52</span>      InvalidInput: 422,
-<span class="ln">53</span>  }
-<span class="ln">54</span>
-<span class="ln">55</span>
-<span class="ln">56</span>  @app.exception_handler(DomainError)
-<span class="ln">57</span>  def domain_error_handler(request: Request, exc: DomainError) -&gt; JSONResponse:
-<span class="ln">58</span>      # A bare DomainError has no kind: still the client&#x27;s fault, so 400, not 500.
-<span class="ln">59</span>      status = next(
-<span class="ln">60</span>          (code for kind, code in STATUS_BY_KIND.items() if isinstance(exc, kind)), 400
-<span class="ln">61</span>      )
-<span class="ln">62</span>      # WARNING, not ERROR: a 4xx is the client&#x27;s problem, not a crash.
-<span class="ln">63</span>      log.warning(
-<span class="ln">64</span>          &quot;%s %s -&gt; %d %s: %s&quot;,
-<span class="ln">65</span>          request.method, request.url.path, status, type(exc).__name__, exc,
-<span class="ln">66</span>      )
-<span class="ln">67</span>      # Same {&quot;detail&quot;: ...} shape as HTTPException, so clients see no change.
-<span class="ln">68</span>      return JSONResponse(status_code=status, content={&quot;detail&quot;: str(exc)})
-<span class="ln">69</span>
-<span class="ln">70</span>
-<span class="ln">71</span>  # Lives here rather than in a feature: it checks the app&#x27;s infrastructure,
-<span class="ln">72</span>  # not any business data.
-<span class="ln">73</span>  @app.get(&quot;/health&quot;)
-<span class="ln">74</span>  def health(engine: Annotated[Engine, Depends(get_engine)]) -&gt; dict:
-<span class="ln">75</span>      # A real round trip to Postgres. The process being up doesn&#x27;t mean the
-<span class="ln">76</span>      # DB is reachable, and that is what callers usually need to know.
-<span class="ln">77</span>      try:
-<span class="ln">78</span>          with engine.connect() as conn:
-<span class="ln">79</span>              conn.execute(text(&quot;SELECT 1&quot;))
-<span class="ln">80</span>      except Exception:
-<span class="ln">81</span>          log.exception(&quot;Health check failed&quot;)
-<span class="ln">82</span>          raise HTTPException(status_code=503, detail=&quot;database unavailable&quot;)
-<span class="ln">83</span>      return {&quot;status&quot;: &quot;ok&quot;, &quot;database&quot;: &quot;ok&quot;}</code></pre>
+<span class="ln">41</span>
+<span class="ln">42</span>  # No schema work here: Alembic owns the schema. scripts/entrypoint.sh runs
+<span class="ln">43</span>  # `alembic upgrade head` before uvicorn starts.
+<span class="ln">44</span>  app = FastAPI(title=&quot;postgresql_lab&quot;, lifespan=lifespan)
+<span class="ln">45</span>  app.include_router(instrument_router)
+<span class="ln">46</span>  # Outermost of our middleware: every response and log line of a request
+<span class="ln">47</span>  # (its background task included) carries the same id.
+<span class="ln">48</span>  app.add_middleware(RequestIdMiddleware)
+<span class="ln">49</span>
+<span class="ln">50</span>  # The one place that turns business errors into status codes. Order matters:
+<span class="ln">51</span>  # the first kind the error is an instance of wins, so list the most specific
+<span class="ln">52</span>  # first if kinds ever subclass each other.
+<span class="ln">53</span>  STATUS_BY_KIND: dict[type[DomainError], int] = {
+<span class="ln">54</span>      NotFound: 404,
+<span class="ln">55</span>      Conflict: 409,
+<span class="ln">56</span>      InvalidInput: 422,
+<span class="ln">57</span>  }
+<span class="ln">58</span>
+<span class="ln">59</span>
+<span class="ln">60</span>  @app.exception_handler(DomainError)
+<span class="ln">61</span>  def domain_error_handler(request: Request, exc: DomainError) -&gt; JSONResponse:
+<span class="ln">62</span>      # A bare DomainError has no kind: still the client&#x27;s fault, so 400, not 500.
+<span class="ln">63</span>      status = next(
+<span class="ln">64</span>          (code for kind, code in STATUS_BY_KIND.items() if isinstance(exc, kind)), 400
+<span class="ln">65</span>      )
+<span class="ln">66</span>      # WARNING, not ERROR: a 4xx is the client&#x27;s problem, not a crash.
+<span class="ln">67</span>      log.warning(
+<span class="ln">68</span>          &quot;%s %s -&gt; %d %s: %s&quot;,
+<span class="ln">69</span>          request.method, request.url.path, status, type(exc).__name__, exc,
+<span class="ln">70</span>      )
+<span class="ln">71</span>      # Same {&quot;detail&quot;: ...} shape as HTTPException, so clients see no change.
+<span class="ln">72</span>      return JSONResponse(status_code=status, content={&quot;detail&quot;: str(exc)})
+<span class="ln">73</span>
+<span class="ln">74</span>
+<span class="ln">75</span>  # Lives here rather than in a feature: it checks the app&#x27;s infrastructure,
+<span class="ln">76</span>  # not any business data.
+<span class="ln">77</span>  @app.get(&quot;/health&quot;)
+<span class="ln">78</span>  def health(engine: Annotated[Engine, Depends(get_engine)]) -&gt; dict:
+<span class="ln">79</span>      # A real round trip to Postgres. The process being up doesn&#x27;t mean the
+<span class="ln">80</span>      # DB is reachable, and that is what callers usually need to know.
+<span class="ln">81</span>      try:
+<span class="ln">82</span>          with engine.connect() as conn:
+<span class="ln">83</span>              conn.execute(text(&quot;SELECT 1&quot;))
+<span class="ln">84</span>      except Exception:
+<span class="ln">85</span>          log.exception(&quot;Health check failed&quot;)
+<span class="ln">86</span>          raise HTTPException(status_code=503, detail=&quot;database unavailable&quot;)
+<span class="ln">87</span>      return {&quot;status&quot;: &quot;ok&quot;, &quot;database&quot;: &quot;ok&quot;}</code></pre>
 <ol class="lines">
-  <li><span class="ln">L17–23</span> Importing the router imports the whole feature (service, repository, models). Nothing connects yet.</li>
-  <li><span class="ln">L26</span> <code>setup_logging()</code> runs at import, before the app exists, so even start-up problems are logged in our format. It also reads settings: a missing <code>DATABASE_URL</code> stops here.</li>
-  <li><span class="ln">L30–38</span> The lifespan: code before <code>yield</code> runs once per worker process at start-up, code after it at shutdown. It starts the process's one listener (which connects in the background, so start-up doesn't wait for the database) and stores it on <code>app.state</code> for the stream endpoint.</li>
-  <li><span class="ln">L43–44</span> The one application object, with its lifespan; each feature contributes its router.</li>
-  <li><span class="ln">L49–53</span> <strong>The one place that knows status codes</strong> for business errors: kind → status. The first kind that matches wins.</li>
-  <li><span class="ln">L56–57</span> Registered for <code>DomainError</code>, so FastAPI calls it for every subclass from every feature.</li>
-  <li><span class="ln">L59–61</span> <code>isinstance</code> against each kind, with 400 as the fallback for a bare <code>DomainError</code>.</li>
-  <li><span class="ln">L63–66</span> One WARNING line that ties the error to the request. WARNING, not ERROR: a 4xx is expected traffic.</li>
-  <li><span class="ln">L68</span> The same <code>{"detail": ...}</code> body <code>HTTPException</code> produces (<a href="layers.html#errors">Error handling</a>).</li>
-  <li><span class="ln">L73–74</span> <code>/health</code> lives here because it checks infrastructure, not a feature. It takes the engine through <code>Depends(get_engine)</code>, so a test could override it.</li>
-  <li><span class="ln">L77–82</span> A real round trip (<code>SELECT 1</code>). The only broad <code>except Exception</code> in a request, on purpose: any failure means "not healthy". The client gets 503, an infrastructure status, so <code>HTTPException</code> is right here.</li>
+  <li><span class="ln">L17–24</span> Importing the router imports the whole feature (service, repository, models). Nothing connects yet.</li>
+  <li><span class="ln">L27</span> <code>setup_logging()</code> runs at import, before the app exists, so even start-up problems are logged in our format. It also reads settings: a missing <code>DATABASE_URL</code> stops here.</li>
+  <li><span class="ln">L31–39</span> The lifespan: code before <code>yield</code> runs once per worker process at start-up, code after it at shutdown. It starts the process's one listener (which connects in the background, so start-up doesn't wait for the database) and stores it on <code>app.state</code> for the stream endpoint.</li>
+  <li><span class="ln">L44–45</span> The one application object, with its lifespan; each feature contributes its router.</li>
+  <li><span class="ln">L48</span> The request-id middleware. Our only middleware, so it wraps every route; Starlette's own error middleware still sits outside it, which is why an unhandled 500 has no <code>X-Request-ID</code> (a known gap).</li>
+  <li><span class="ln">L53–57</span> <strong>The one place that knows status codes</strong> for business errors: kind → status. The first kind that matches wins.</li>
+  <li><span class="ln">L60–61</span> Registered for <code>DomainError</code>, so FastAPI calls it for every subclass from every feature.</li>
+  <li><span class="ln">L63–65</span> <code>isinstance</code> against each kind, with 400 as the fallback for a bare <code>DomainError</code>.</li>
+  <li><span class="ln">L67–70</span> One WARNING line that ties the error to the request: method, path, status, and (through the format) the request id that is also in the response header.</li>
+  <li><span class="ln">L72</span> The same <code>{"detail": ...}</code> body <code>HTTPException</code> produces (<a href="layers.html#errors">Error handling</a>).</li>
+  <li><span class="ln">L77–78</span> <code>/health</code> lives here because it checks infrastructure, not a feature. It takes the engine through <code>Depends(get_engine)</code>, so a test could override it.</li>
+  <li><span class="ln">L81–86</span> A real round trip (<code>SELECT 1</code>). The only broad <code>except Exception</code> in a request, on purpose: any failure means "not healthy". The client gets 503, an infrastructure status, so <code>HTTPException</code> is right here.</li>
 </ol>
 
 <h2 id="entrypoint">scripts/entrypoint.sh: the container's start command</h2>
@@ -1381,15 +1485,19 @@
 <span class="ln">13</span>          # &quot;api&quot; is the compose service name; Docker&#x27;s DNS resolves it and
 <span class="ln">14</span>          # spreads connections over its uvicorn workers&#x27; shared socket.
 <span class="ln">15</span>          proxy_pass http://api:8000;
-<span class="ln">16</span>          # The event stream must not be buffered. The API sends
-<span class="ln">17</span>          # X-Accel-Buffering: no on it, which turns buffering off for that
-<span class="ln">18</span>          # response only; nothing else is needed here. nginx&#x27;s default 60 s
-<span class="ln">19</span>          # read timeout is fine: the stream sends a keepalive every 15 s.
-<span class="ln">20</span>      }
-<span class="ln">21</span>  }</code></pre>
+<span class="ln">16</span>          # nginx&#x27;s own per-request id, passed on so the API logs the same id
+<span class="ln">17</span>          # (it accepts a well-formed incoming X-Request-ID).
+<span class="ln">18</span>          proxy_set_header X-Request-ID $request_id;
+<span class="ln">19</span>          # The event stream must not be buffered. The API sends
+<span class="ln">20</span>          # X-Accel-Buffering: no on it, which turns buffering off for that
+<span class="ln">21</span>          # response only; nothing else is needed here. nginx&#x27;s default 60 s
+<span class="ln">22</span>          # read timeout is fine: the stream sends a keepalive every 15 s.
+<span class="ln">23</span>      }
+<span class="ln">24</span>  }</code></pre>
 <ol class="lines">
   <li><span class="ln">L8–10</span> Any other path serves <code>index.html</code>: the page.</li>
-  <li><span class="ln">L12–20</span> <code>/ingest</code> goes to the <code>api</code> service. Nothing special is configured for the stream: the API's <code>X-Accel-Buffering: no</code> header turns off nginx's buffering for that response, and the 15 s keepalive stays well inside nginx's 60 s read timeout.</li>
+  <li><span class="ln">L18</span> nginx's own <code>$request_id</code> goes to the API as <code>X-Request-ID</code>, so both log the same id.</li>
+  <li><span class="ln">L12–23</span> <code>/ingest</code> goes to the <code>api</code> service. Nothing special is configured for the stream: the API's <code>X-Accel-Buffering: no</code> header turns off nginx's buffering for that response, and the 15 s keepalive stays well inside nginx's 60 s read timeout.</li>
 </ol>
 
 <h2 id="alembic">alembic/env.py: the migration runner</h2>
@@ -1504,66 +1612,71 @@
 <p class="file"><code>tests/api/instrument/conftest.py</code></p>
 <pre class="listing"><code><span class="ln"> 1</span>  &quot;&quot;&quot;API-test fixtures for the instrument feature: the real router, a fake service.&quot;&quot;&quot;
 <span class="ln"> 2</span>
-<span class="ln"> 3</span>  import pytest
-<span class="ln"> 4</span>  from fastapi.testclient import TestClient
-<span class="ln"> 5</span>
-<span class="ln"> 6</span>  from app.instrument.router import get_instrument_service
-<span class="ln"> 7</span>  from app.main import app
-<span class="ln"> 8</span>
-<span class="ln"> 9</span>
-<span class="ln">10</span>  class FakeService:
-<span class="ln">11</span>      &quot;&quot;&quot;Stands in for InstrumentService. Every method returns `result` or
-<span class="ln">12</span>      raises `error` (set them in the test), and records its arguments in
-<span class="ln">13</span>      `calls`, so tests can check what the router passed on.&quot;&quot;&quot;
-<span class="ln">14</span>
-<span class="ln">15</span>      def __init__(self):
-<span class="ln">16</span>          self.result = None
-<span class="ln">17</span>          self.error = None
-<span class="ln">18</span>          self.calls = []
-<span class="ln">19</span>          # Background runs are recorded apart from `calls`: they happen after
-<span class="ln">20</span>          # the response, and a test usually checks them separately.
-<span class="ln">21</span>          self.runs = []
-<span class="ln">22</span>          self.job_states = []
-<span class="ln">23</span>
-<span class="ln">24</span>      def _answer(self, *args):
-<span class="ln">25</span>          self.calls.append(args)
-<span class="ln">26</span>          if self.error:
-<span class="ln">27</span>              raise self.error
-<span class="ln">28</span>          return self.result
-<span class="ln">29</span>
-<span class="ln">30</span>      def ingest_file(self, file_path, source):
-<span class="ln">31</span>          return self._answer(file_path, source)
-<span class="ln">32</span>
-<span class="ln">33</span>      def get_instrument(self, source, isin):
-<span class="ln">34</span>          return self._answer(source, isin)
-<span class="ln">35</span>
-<span class="ln">36</span>      def create_job(self, file_path, source):
-<span class="ln">37</span>          return self._answer(file_path, source)
-<span class="ln">38</span>
-<span class="ln">39</span>      def get_job(self, job_id):
-<span class="ln">40</span>          # job_states: successive answers, for a job that changes between reads.
-<span class="ln">41</span>          if self.job_states:
-<span class="ln">42</span>              self.calls.append((job_id,))
-<span class="ln">43</span>              return self.job_states.pop(0)
-<span class="ln">44</span>          return self._answer(job_id)
-<span class="ln">45</span>
-<span class="ln">46</span>      def run_ingest_job(self, job_id):
-<span class="ln">47</span>          self.runs.append(job_id)
-<span class="ln">48</span>
-<span class="ln">49</span>
-<span class="ln">50</span>  @pytest.fixture
-<span class="ln">51</span>  def fake_service():
-<span class="ln">52</span>      return FakeService()
+<span class="ln"> 3</span>  import logging
+<span class="ln"> 4</span>
+<span class="ln"> 5</span>  import pytest
+<span class="ln"> 6</span>  from fastapi.testclient import TestClient
+<span class="ln"> 7</span>
+<span class="ln"> 8</span>  from app.instrument.router import get_instrument_service
+<span class="ln"> 9</span>  from app.main import app
+<span class="ln">10</span>
+<span class="ln">11</span>
+<span class="ln">12</span>  class FakeService:
+<span class="ln">13</span>      &quot;&quot;&quot;Stands in for InstrumentService. Every method returns `result` or
+<span class="ln">14</span>      raises `error` (set them in the test), and records its arguments in
+<span class="ln">15</span>      `calls`, so tests can check what the router passed on.&quot;&quot;&quot;
+<span class="ln">16</span>
+<span class="ln">17</span>      def __init__(self):
+<span class="ln">18</span>          self.result = None
+<span class="ln">19</span>          self.error = None
+<span class="ln">20</span>          self.calls = []
+<span class="ln">21</span>          # Background runs are recorded apart from `calls`: they happen after
+<span class="ln">22</span>          # the response, and a test usually checks them separately.
+<span class="ln">23</span>          self.runs = []
+<span class="ln">24</span>          self.job_states = []
+<span class="ln">25</span>
+<span class="ln">26</span>      def _answer(self, *args):
+<span class="ln">27</span>          self.calls.append(args)
+<span class="ln">28</span>          if self.error:
+<span class="ln">29</span>              raise self.error
+<span class="ln">30</span>          return self.result
+<span class="ln">31</span>
+<span class="ln">32</span>      def ingest_file(self, file_path, source):
+<span class="ln">33</span>          return self._answer(file_path, source)
+<span class="ln">34</span>
+<span class="ln">35</span>      def get_instrument(self, source, isin):
+<span class="ln">36</span>          return self._answer(source, isin)
+<span class="ln">37</span>
+<span class="ln">38</span>      def create_job(self, file_path, source):
+<span class="ln">39</span>          return self._answer(file_path, source)
+<span class="ln">40</span>
+<span class="ln">41</span>      def get_job(self, job_id):
+<span class="ln">42</span>          # job_states: successive answers, for a job that changes between reads.
+<span class="ln">43</span>          if self.job_states:
+<span class="ln">44</span>              self.calls.append((job_id,))
+<span class="ln">45</span>              return self.job_states.pop(0)
+<span class="ln">46</span>          return self._answer(job_id)
+<span class="ln">47</span>
+<span class="ln">48</span>      def run_ingest_job(self, job_id):
+<span class="ln">49</span>          self.runs.append(job_id)
+<span class="ln">50</span>          # Logs like the real job does, so a test can check which request id
+<span class="ln">51</span>          # a background task&#x27;s log lines carry.
+<span class="ln">52</span>          logging.getLogger(&quot;tests.fake_service&quot;).info(&quot;Fake job ran: job_id=%s&quot;, job_id)
 <span class="ln">53</span>
 <span class="ln">54</span>
 <span class="ln">55</span>  @pytest.fixture
-<span class="ln">56</span>  def client(fake_service):
-<span class="ln">57</span>      # dependency_overrides is why the router takes the service through
-<span class="ln">58</span>      # Depends(): FastAPI calls our lambda instead of get_instrument_service.
-<span class="ln">59</span>      app.dependency_overrides[get_instrument_service] = lambda: fake_service
-<span class="ln">60</span>      yield TestClient(app)
-<span class="ln">61</span>      # The app object is shared across tests; don&#x27;t leak the fake.
-<span class="ln">62</span>      app.dependency_overrides.clear()</code></pre>
+<span class="ln">56</span>  def fake_service():
+<span class="ln">57</span>      return FakeService()
+<span class="ln">58</span>
+<span class="ln">59</span>
+<span class="ln">60</span>  @pytest.fixture
+<span class="ln">61</span>  def client(fake_service):
+<span class="ln">62</span>      # dependency_overrides is why the router takes the service through
+<span class="ln">63</span>      # Depends(): FastAPI calls our lambda instead of get_instrument_service.
+<span class="ln">64</span>      app.dependency_overrides[get_instrument_service] = lambda: fake_service
+<span class="ln">65</span>      yield TestClient(app)
+<span class="ln">66</span>      # The app object is shared across tests; don&#x27;t leak the fake.
+<span class="ln">67</span>      app.dependency_overrides.clear()</code></pre>
 <ol class="lines">
   <li><span class="ln">L10–47</span> <code>FakeService</code> has the same methods as <code>InstrumentService</code>. Each returns <code>result</code> or raises <code>error</code> (set by the test) and records its arguments in <code>calls</code>; <code>job_states</code> gives successive answers for a job that changes, and background runs are recorded in <code>runs</code>. Python's duck typing means the router can't tell the difference.</li>
   <li><span class="ln">L59</span> The override: whenever FastAPI would call <code>get_instrument_service</code>, it calls the lambda and gets the fake.</li>

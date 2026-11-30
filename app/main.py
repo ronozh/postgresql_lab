@@ -17,6 +17,7 @@ from sqlalchemy import Engine, text
 from app.core.config import get_settings
 from app.core.errors import Conflict, DomainError, InvalidInput, NotFound
 from app.core.logging import setup_logging
+from app.core.request_id import RequestIdMiddleware
 from app.db.engine import get_engine
 from app.db.listener import Listener
 from app.instrument.repository import INGEST_JOB_CHANNEL
@@ -42,6 +43,9 @@ async def lifespan(app: FastAPI) -> AsyncIterator[None]:
 # `alembic upgrade head` before uvicorn starts.
 app = FastAPI(title="postgresql_lab", lifespan=lifespan)
 app.include_router(instrument_router)
+# Outermost of our middleware: every response and log line of a request
+# (its background task included) carries the same id.
+app.add_middleware(RequestIdMiddleware)
 
 # The one place that turns business errors into status codes. Order matters:
 # the first kind the error is an instance of wins, so list the most specific

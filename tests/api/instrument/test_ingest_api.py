@@ -53,3 +53,15 @@ def test_missing_field_is_422_and_service_not_called(client, fake_service, missi
     # Validation happens before our code runs.
     assert fake_service.calls == []
     assert fake_service.runs == []
+
+
+def test_background_job_logs_carry_the_posts_request_id(client, fake_service, caplog):
+    # BackgroundTasks run inside the request's context, so a job's log lines
+    # can be followed from the POST to the end with one id.
+    fake_service.result = IngestAccepted(job_id=JOB_ID, status="queued")
+
+    with caplog.at_level("INFO", logger="tests.fake_service"):
+        response = client.post("/ingest", json=BODY)
+
+    [record] = [r for r in caplog.records if r.name == "tests.fake_service"]
+    assert record.request_id == response.headers["x-request-id"]

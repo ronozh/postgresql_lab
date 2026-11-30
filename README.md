@@ -70,7 +70,9 @@ curl -s -N localhost:8000/ingest/jobs/<job_id>/events  # the same, live (SSE)
 ```
 
 `/data` is `./data` from this repo, mounted read-only into the container.
-To see the log lines: `docker compose logs -f api`. To also see the SQL,
+To see the log lines: `docker compose logs -f api`. Each line has the
+request's id in brackets, the same as the response's `X-Request-ID` header:
+`docker compose logs api | grep <id>` follows one ingest from POST to job end. To also see the SQL,
 set `SQL_ECHO: "true"` in `docker-compose.yml`.
 
 Check the rows:
@@ -149,7 +151,7 @@ Troubleshooting.
 ```
 app/
   main.py              create the app (lifespan starts the listener), routers, the domain-error handler, /health
-  core/                config, logging, errors (the error kinds), sse (event-stream format)
+  core/                config, logging, request_id (X-Request-ID + log field), errors (the error kinds), sse
   db/                  base.py (Base + naming convention), engine.py, listener.py (one LISTEN
                        connection per process), models/ (every table)
   instrument/          schemas, router, service, repository, reader, errors
@@ -354,16 +356,20 @@ uv pip install -r requirements-dev.txt
 .venv/bin/pytest -m "not integration"    # same as the first, by marker
 ```
 
-- **unit** (13): `read_jsonl()` on fixture files (valid, bad lines,
+- **unit** (22): `read_jsonl()` on fixture files (valid, bad lines,
   duplicates); the ER diagram is in sync with the models and renders types
   correctly; every table lives in `app/db/models/` and the package imports
-  every model module; the SSE wire format. No DB, no app.
-- **api** (20): FastAPI `TestClient` with the service replaced by a fake
+  every model module; the SSE wire format; pool settings from env and their
+  validation; the request id on log records. No DB, no app.
+- **api** (30): FastAPI `TestClient` with the service replaced by a fake
   through `dependency_overrides`. Checks status codes, bodies and the
   arguments passed to the service: `POST /ingest` (202 + `Location` + the
   background run, 404, 422), `GET /ingest/jobs/{id}` (200, 404, 422), the
   event stream with a fake listener (one event for a finished job, merged
-  notifications, 404) and `GET /instruments/{source}/{isin}` (200, 404). `test_error_handlers.py`
+  notifications, 404) and `GET /instruments/{source}/{isin}` (200, 404).
+  `test_request_id.py`: every response has an `X-Request-ID`, a valid incoming
+  one is reused, an invalid one replaced; the error log line and a background
+  job's log line carry the response's id. `test_error_handlers.py`
   checks the domain-error handler: each kind's status, the fallback 400, the
   `{"detail": ...}` shape, and that a crash's text never reaches the client.
   No DB.
