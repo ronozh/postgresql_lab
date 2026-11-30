@@ -14,11 +14,11 @@ from app.main import app
 pytestmark = pytest.mark.integration
 
 
-def test_stream_follows_a_running_job_to_succeeded(clean_engine, fixture_file):
+def test_stream_follows_a_running_job_to_succeeded(clean_engine, fixture_files):
     # Slow enough (10 rows x 0.1 s) that the stream sees the job move.
-    service = InstrumentService(clean_engine, delay_per_row=0.1)
+    service = InstrumentService(clean_engine, fixture_files, delay_per_row=0.1)
     app.dependency_overrides[get_instrument_service] = lambda: service
-    accepted = service.create_job(fixture_file("instrument/valid.jsonl"), "VENDOR_A")
+    accepted = service.create_job("instrument/valid.jsonl", "VENDOR_A")
     try:
         # `with` runs the lifespan, so the real listener connects.
         with TestClient(app) as client:

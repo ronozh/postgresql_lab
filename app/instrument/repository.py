@@ -69,11 +69,11 @@ def get_instrument(conn: Connection, source: str, isin: str) -> RowMapping | Non
     return conn.execute(query).mappings().one_or_none()
 
 
-def insert_job(conn: Connection, file_path: str, source: str) -> UUID:
+def insert_job(conn: Connection, object_key: str, source: str) -> UUID:
     """A new job in status queued. Return its id."""
     stmt = (
         insert(IngestJob)
-        .values(file_path=file_path, source=source, status="queued")
+        .values(object_key=object_key, source=source, status="queued")
         .returning(IngestJob.id)
     )
     return conn.execute(stmt).scalar_one()
@@ -84,7 +84,7 @@ def get_job(conn: Connection, job_id: UUID) -> RowMapping | None:
     query = select(
         IngestJob.id.label("job_id"),
         IngestJob.source,
-        IngestJob.file_path,
+        IngestJob.object_key,
         IngestJob.status,
         IngestJob.rows_total,
         IngestJob.rows_processed,

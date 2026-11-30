@@ -11,12 +11,20 @@ import pytest
 from alembic import command
 from alembic.config import Config
 from sqlalchemy import create_engine, text
+from testcontainers.community.minio import MinioContainer
 from testcontainers.postgres import PostgresContainer
 
 from app.core.config import get_settings
 from app.db.base import Base
+from app.storage.local import LocalFileSource
+from app.storage.s3 import make_s3_client
 
 PROJECT_ROOT = Path(__file__).parents[2]
+FIXTURES_DIR = PROJECT_ROOT / "tests" / "fixtures"
+# The same pinned image as docker-compose.yml, so tests run the server the
+# app runs against.
+MINIO_IMAGE = "minio/minio:RELEASE.2025-04-22T22-12-26Z"
+TEST_BUCKET = "test-vendor-files"
 
 
 @pytest.fixture(scope="session")
@@ -71,3 +79,44 @@ def clean_engine(engine):
     with engine.begin() as conn:
         conn.execute(text(f"TRUNCATE {tables} RESTART IDENTITY CASCADE"))
     return engine
+
+
+@pytest.fixture
+def fixture_files():
+    """Object keys served from tests/fixtures/: "instrument/valid.jsonl"."""
+    return LocalFileSource(FIXTURES_DIR)
+
+
+@pytest.fixture(scope="session")
+def minio():
+    # One MinIO container per session, like Postgres. The ROOT_* variables are
+    # what current MinIO reads; testcontainers still sets the older names.
+    container = (
+        MinioContainer(MINIO_IMAGE, access_key="lab", secret_key="labsecret")
+        .with_env("MINIO_ROOT_USER", "lab")
+        .with_env("MINIO_ROOT_PASSWORD", "labsecret")
+    )
+    with container:
+        yield container
+
+
+@pytest.fixture(scope="session")
+def s3_client(minio):
+    # Built by the app's own helper, so tests use the same client settings
+    # (path-style addressing) as production code.
+    config = minio.get_config()
+    return make_s3_client(
+        f"http://{config['endpoint']}",
+        aws_access_key_id=config["access_key"],
+        aws_secret_access_key=config["secret_key"],
+        region_name="us-east-1",
+    )
+
+
+@pytest.fixture(scope="session")
+def s3_bucket(s3_client):
+    """A bucket holding every fixture file under the same key as locally."""
+    s3_client.create_bucket(Bucket=TEST_BUCKET)
+    for path in FIXTURES_DIR.rglob("*.jsonl"):
+        s3_client.upload_file(str(path), TEST_BUCKET, path.relative_to(FIXTURES_DIR).as_posix())
+    return TEST_BUCKET

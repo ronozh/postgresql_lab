@@ -29,14 +29,14 @@ class FakeService:
             raise self.error
         return self.result
 
-    def ingest_file(self, file_path, source):
-        return self._answer(file_path, source)
+    def ingest_file(self, object_key, source):
+        return self._answer(object_key, source)
 
     def get_instrument(self, source, isin):
         return self._answer(source, isin)
 
-    def create_job(self, file_path, source):
-        return self._answer(file_path, source)
+    def create_job(self, object_key, source):
+        return self._answer(object_key, source)
 
     def get_job(self, job_id):
         # job_states: successive answers, for a job that changes between reads.

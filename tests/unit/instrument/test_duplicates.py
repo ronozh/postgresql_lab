@@ -13,21 +13,26 @@ from app.instrument.reader import find_duplicate_isins, read_jsonl
 pytestmark = pytest.mark.unit
 
 
+def read(fixture_file, name):
+    with open(fixture_file(name), encoding="utf-8") as f:
+        return read_jsonl(f)
+
+
 def test_reader_records_the_line_number_of_each_row(fixture_file):
     # Fixture: valid lines 1, 3 and 9; the rest are blank or rejected.
-    result = read_jsonl(fixture_file("instrument/with_bad_lines.jsonl"))
+    result = read(fixture_file, "instrument/with_bad_lines.jsonl")
 
     assert result.row_lines == [1, 3, 9]
 
 
 def test_repeated_isin_is_reported_with_its_lines(fixture_file):
-    result = read_jsonl(fixture_file("instrument/duplicates.jsonl"))
+    result = read(fixture_file, "instrument/duplicates.jsonl")
 
     assert find_duplicate_isins(result) == {"AU0000ACGB01": [1, 3]}
 
 
 def test_no_duplicates_is_an_empty_result(fixture_file):
-    assert find_duplicate_isins(read_jsonl(fixture_file("instrument/valid.jsonl"))) == {}
+    assert find_duplicate_isins(read(fixture_file, "instrument/valid.jsonl")) == {}
 
 
 def test_in_file_message_names_the_isin_and_lines():

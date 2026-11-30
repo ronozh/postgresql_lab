@@ -24,10 +24,16 @@ def _lines(numbers: list[int]) -> str:
     return f"lines {head} and {numbers[-1]}"
 
 
-class InputFileNotFound(NotFound):
-    def __init__(self, file_path: str):
-        super().__init__(f"File not found: {file_path}")
-        self.file_path = file_path
+class InputObjectNotFound(InvalidInput):
+    """The request names an object key that isn't stored.
+
+    InvalidInput (422), not NotFound (404): the URL (/ingest) exists; it is
+    the request body that refers to missing data.
+    """
+
+    def __init__(self, object_key: str):
+        super().__init__(f"Object not found: {object_key}")
+        self.object_key = object_key
 
 
 class DuplicateInstrument(Conflict):

@@ -1,6 +1,7 @@
 """Settings from environment variables, loaded once."""
 
 from functools import lru_cache
+from typing import Literal
 
 from pydantic import Field
 from pydantic_settings import BaseSettings
@@ -29,6 +30,19 @@ class Settings(BaseSettings):
     # Seconds after which a pooled connection is replaced, so none outlives
     # a server or proxy idle timeout. -1 means never.
     db_pool_recycle: int = Field(default=1800, ge=-1)
+
+    # Where vendor files are read from (app/storage/). "s3" in Compose (MinIO)
+    # and in production; "local" (a folder) for running without MinIO.
+    file_source: Literal["local", "s3"] = "local"
+    # The folder object keys are resolved under when file_source is "local".
+    local_file_root: str = "/data"
+    # The bucket vendor files land in; keys are prefixed by kind of file
+    # (instruments/..., later prices/...).
+    s3_bucket: str = "vendor-files"
+    # None means real AWS S3. Compose points it at MinIO. Credentials and
+    # region are not settings: boto3 reads AWS_ACCESS_KEY_ID,
+    # AWS_SECRET_ACCESS_KEY and AWS_DEFAULT_REGION itself.
+    s3_endpoint_url: str | None = None
 
 
 # Cached: the environment is read once per process, and every caller gets the
