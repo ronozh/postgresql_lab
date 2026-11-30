@@ -72,33 +72,47 @@
 <span class="ln"> 2</span>
 <span class="ln"> 3</span>  from functools import lru_cache
 <span class="ln"> 4</span>
-<span class="ln"> 5</span>  from pydantic_settings import BaseSettings
-<span class="ln"> 6</span>
+<span class="ln"> 5</span>  from pydantic import Field
+<span class="ln"> 6</span>  from pydantic_settings import BaseSettings
 <span class="ln"> 7</span>
-<span class="ln"> 8</span>  class Settings(BaseSettings):
-<span class="ln"> 9</span>      # Env var names are matched case-insensitively: DATABASE_URL -&gt; database_url.
-<span class="ln">10</span>      # No default for database_url, so a missing value is a validation error at
-<span class="ln">11</span>      # startup, not a confusing connection error on the first request.
-<span class="ln">12</span>      database_url: str
-<span class="ln">13</span>      log_level: str = &quot;INFO&quot;
-<span class="ln">14</span>      # pydantic parses &quot;true&quot;/&quot;false&quot;/&quot;1&quot;/&quot;0&quot; for us.
-<span class="ln">15</span>      sql_echo: bool = False
-<span class="ln">16</span>      # Demo only: wait this long per row while an ingest job processes it, so
-<span class="ln">17</span>      # the progress bar has something to show. 0 (the default) in tests.
-<span class="ln">18</span>      ingest_simulated_delay_per_row_seconds: float = 0.0
-<span class="ln">19</span>
+<span class="ln"> 8</span>
+<span class="ln"> 9</span>  class Settings(BaseSettings):
+<span class="ln">10</span>      # Env var names are matched case-insensitively: DATABASE_URL -&gt; database_url.
+<span class="ln">11</span>      # No default for database_url, so a missing value is a validation error at
+<span class="ln">12</span>      # startup, not a confusing connection error on the first request.
+<span class="ln">13</span>      database_url: str
+<span class="ln">14</span>      log_level: str = &quot;INFO&quot;
+<span class="ln">15</span>      # pydantic parses &quot;true&quot;/&quot;false&quot;/&quot;1&quot;/&quot;0&quot; for us.
+<span class="ln">16</span>      sql_echo: bool = False
+<span class="ln">17</span>      # Demo only: wait this long per row while an ingest job processes it, so
+<span class="ln">18</span>      # the progress bar has something to show. 0 (the default) in tests.
+<span class="ln">19</span>      ingest_simulated_delay_per_row_seconds: float = 0.0
 <span class="ln">20</span>
-<span class="ln">21</span>  # Cached: the environment is read once per process, and every caller gets the
-<span class="ln">22</span>  # same object. Tests can call get_settings.cache_clear() after changing env vars.
-<span class="ln">23</span>  @lru_cache
-<span class="ln">24</span>  def get_settings() -&gt; Settings:
-<span class="ln">25</span>      return Settings()</code></pre>
+<span class="ln">21</span>      # Connection pool, per worker process. Defaults are SQLAlchemy&#x27;s own,
+<span class="ln">22</span>      # made visible so they can be tuned with env vars instead of code.
+<span class="ln">23</span>      # Connections kept open in the pool.
+<span class="ln">24</span>      db_pool_size: int = Field(default=5, ge=1)
+<span class="ln">25</span>      # Extra connections allowed under load, closed again when returned.
+<span class="ln">26</span>      db_max_overflow: int = Field(default=10, ge=0)
+<span class="ln">27</span>      # Seconds a request waits for a free connection before failing.
+<span class="ln">28</span>      db_pool_timeout: float = Field(default=30, gt=0)
+<span class="ln">29</span>      # Seconds after which a pooled connection is replaced, so none outlives
+<span class="ln">30</span>      # a server or proxy idle timeout. -1 means never.
+<span class="ln">31</span>      db_pool_recycle: int = Field(default=1800, ge=-1)
+<span class="ln">32</span>
+<span class="ln">33</span>
+<span class="ln">34</span>  # Cached: the environment is read once per process, and every caller gets the
+<span class="ln">35</span>  # same object. Tests can call get_settings.cache_clear() after changing env vars.
+<span class="ln">36</span>  @lru_cache
+<span class="ln">37</span>  def get_settings() -&gt; Settings:
+<span class="ln">38</span>      return Settings()</code></pre>
 <ol class="lines">
-  <li><span class="ln">L8</span> <code>Settings(BaseSettings)</code>: a Pydantic model whose fields are filled from environment variables. Same validation as request bodies (<a href="pydantic.html">Pydantic</a>).</li>
-  <li><span class="ln">L12</span> No default on <code>database_url</code>: a missing <code>DATABASE_URL</code> is a validation error when settings are first read, at start-up. <em>Fail fast</em> beats a confusing connection error on the first request.</li>
-  <li><span class="ln">L15</span> <code>sql_echo: bool</code>: the env var is a string; Pydantic converts <code>"true"</code>/<code>"1"</code>/<code>"yes"</code>.</li>
-  <li><span class="ln">L18</span> The demo's slowness: a float read from <code>INGEST_SIMULATED_DELAY_PER_ROW_SECONDS</code>. Default 0, so tests run at full speed; <code>docker-compose.yml</code> sets 0.1.</li>
-  <li><span class="ln">L23–25</span> <code>@lru_cache</code> on a zero-argument function: a lazy singleton. The environment is read once; every caller shares one object. Tests change env vars, then call <code>get_settings.cache_clear()</code>.</li>
+  <li><span class="ln">L9</span> <code>Settings(BaseSettings)</code>: a Pydantic model whose fields are filled from environment variables. Same validation as request bodies (<a href="pydantic.html">Pydantic</a>).</li>
+  <li><span class="ln">L13</span> No default on <code>database_url</code>: a missing <code>DATABASE_URL</code> is a validation error when settings are first read, at start-up. <em>Fail fast</em> beats a confusing connection error on the first request.</li>
+  <li><span class="ln">L16</span> <code>sql_echo: bool</code>: the env var is a string; Pydantic converts <code>"true"</code>/<code>"1"</code>/<code>"yes"</code>.</li>
+  <li><span class="ln">L19</span> The demo's slowness: a float read from <code>INGEST_SIMULATED_DELAY_PER_ROW_SECONDS</code>. Default 0, so tests run at full speed; <code>docker-compose.yml</code> sets 0.1.</li>
+  <li><span class="ln">L21–31</span> The connection pool, per worker process. The defaults are SQLAlchemy's own, written out so they are visible and can be tuned with <code>DB_POOL_*</code> env vars instead of a code change. <code>Field(ge=1)</code> and friends make nonsense such as a pool of 0 fail at start-up, not under load (<a href="sqlalchemy.html#pool">Connection pool</a>).</li>
+  <li><span class="ln">L36–38</span> <code>@lru_cache</code> on a zero-argument function: a lazy singleton. The environment is read once; every caller shares one object. Tests change env vars, then call <code>get_settings.cache_clear()</code>.</li>
 </ol>
 <p><strong>Why a function, not a module-level <code>settings = Settings()</code>?</strong> A module-level object would read the environment at import, before tests can set it, and could not be reset.</p>
 
@@ -368,24 +382,46 @@
 <p class="file"><code>app/db/engine.py</code></p>
 <pre class="listing"><code><span class="ln"> 1</span>  &quot;&quot;&quot;The engine: one per process, created on first use.&quot;&quot;&quot;
 <span class="ln"> 2</span>
-<span class="ln"> 3</span>  from functools import lru_cache
-<span class="ln"> 4</span>
-<span class="ln"> 5</span>  from sqlalchemy import Engine, create_engine
-<span class="ln"> 6</span>
-<span class="ln"> 7</span>  from app.core.config import get_settings
-<span class="ln"> 8</span>
+<span class="ln"> 3</span>  import logging
+<span class="ln"> 4</span>  from functools import lru_cache
+<span class="ln"> 5</span>
+<span class="ln"> 6</span>  from sqlalchemy import Engine, create_engine
+<span class="ln"> 7</span>
+<span class="ln"> 8</span>  from app.core.config import get_settings
 <span class="ln"> 9</span>
-<span class="ln">10</span>  # Lazily created and cached: importing this module needs no DATABASE_URL and
-<span class="ln">11</span>  # opens no connection, so unit and API tests can import the app freely.
-<span class="ln">12</span>  # One engine per process, because it owns the connection pool.
-<span class="ln">13</span>  # pool_pre_ping: test a pooled connection before handing it out, so a
-<span class="ln">14</span>  # Postgres restart doesn&#x27;t surface as a random error on the next request.
-<span class="ln">15</span>  @lru_cache
-<span class="ln">16</span>  def get_engine() -&gt; Engine:
-<span class="ln">17</span>      return create_engine(get_settings().database_url, pool_pre_ping=True)</code></pre>
+<span class="ln">10</span>  log = logging.getLogger(__name__)
+<span class="ln">11</span>
+<span class="ln">12</span>
+<span class="ln">13</span>  # Lazily created and cached: importing this module needs no DATABASE_URL and
+<span class="ln">14</span>  # opens no connection, so unit and API tests can import the app freely.
+<span class="ln">15</span>  # One engine per process, because it owns the connection pool.
+<span class="ln">16</span>  # pool_pre_ping: test a pooled connection before handing it out, so a
+<span class="ln">17</span>  # Postgres restart doesn&#x27;t surface as a random error on the next request.
+<span class="ln">18</span>  @lru_cache
+<span class="ln">19</span>  def get_engine() -&gt; Engine:
+<span class="ln">20</span>      settings = get_settings()
+<span class="ln">21</span>      engine = create_engine(
+<span class="ln">22</span>          settings.database_url,
+<span class="ln">23</span>          pool_pre_ping=True,
+<span class="ln">24</span>          pool_size=settings.db_pool_size,
+<span class="ln">25</span>          max_overflow=settings.db_max_overflow,
+<span class="ln">26</span>          pool_timeout=settings.db_pool_timeout,
+<span class="ln">27</span>          pool_recycle=settings.db_pool_recycle,
+<span class="ln">28</span>      )
+<span class="ln">29</span>      # Once per process: makes the effective pool visible in the logs, which
+<span class="ln">30</span>      # matters when tuning it against Postgres&#x27;s max_connections.
+<span class="ln">31</span>      log.info(
+<span class="ln">32</span>          &quot;Database pool: size=%d max_overflow=%d timeout=%ss recycle=%ss&quot;,
+<span class="ln">33</span>          settings.db_pool_size,
+<span class="ln">34</span>          settings.db_max_overflow,
+<span class="ln">35</span>          settings.db_pool_timeout,
+<span class="ln">36</span>          settings.db_pool_recycle,
+<span class="ln">37</span>      )
+<span class="ln">38</span>      return engine</code></pre>
 <ol class="lines">
-  <li><span class="ln">L15</span> <code>@lru_cache</code> again: one engine per process, created on the first call, not at import. So importing the app needs no database, and unit and API tests run without one.</li>
-  <li><span class="ln">L17</span> <code>create_engine(url, pool_pre_ping=True)</code>: the engine owns a pool (5 connections, up to 10 more). Pre-ping tests a pooled connection before handing it out, so a Postgres restart costs one reconnect instead of one failed request.</li>
+  <li><span class="ln">L18</span> <code>@lru_cache</code> again: one engine per process, created on the first call, not at import. So importing the app needs no database, and unit and API tests run without one.</li>
+  <li><span class="ln">L21–28</span> <code>create_engine(...)</code>: the engine owns the pool, sized from settings. <code>pool_pre_ping</code> tests a pooled connection before handing it out, so a Postgres restart costs one reconnect instead of one failed request; <code>pool_recycle</code> replaces connections older than 30 minutes.</li>
+  <li><span class="ln">L31–37</span> One INFO line per process with the effective pool, logged when the engine is first used. With two workers and a LISTEN connection each, the number of connections is something to see in <code>docker compose logs api</code>, not to guess.</li>
 </ol>
 
 <h2 id="listener">app/db/listener.py: one LISTEN connection per process</h2>

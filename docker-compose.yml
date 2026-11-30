@@ -36,6 +36,15 @@ services:
       # Demo: 0.1 s per row, so 100 rows take about 10 s and the progress
       # bar has something to show. Unset (0) in tests.
       INGEST_SIMULATED_DELAY_PER_ROW_SECONDS: "0.1"
+      # Connection pool per worker. Budget against Postgres's max_connections
+      # (100 by default), leaving headroom for psql, migrations and tests:
+      #   workers x (pool_size + max_overflow) + workers (one LISTEN each)
+      #   = 2 x (5 + 10) + 2 = 32 of 100.
+      # Raise WEB_CONCURRENCY or these, and redo the sum.
+      DB_POOL_SIZE: 5
+      DB_MAX_OVERFLOW: 10
+      DB_POOL_TIMEOUT: 30
+      DB_POOL_RECYCLE: 1800
     ports:
       - "8000:8000"
     volumes:

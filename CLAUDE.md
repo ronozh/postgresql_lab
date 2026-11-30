@@ -21,6 +21,10 @@ Python 3.12, FastAPI (sync `def` endpoints; the one exception is the async SSE s
 - Add a new kind to app/core/errors.py only for a genuinely new HTTP category (with its status in STATUS_BY_KIND and a test).
 - Status codes: 404 = the URL addresses something that doesn't exist; 422 = body is well-formed but breaks a rule or refers to missing data (e.g. a price for an unknown ISIN); 409 = clashes with existing data (duplicate, file already loaded); 500 is never returned on purpose. Known exception: POST /ingest answers 404 for a missing file (kept for compatibility).
 
+## Connections
+- The pool is configured by env (DB_POOL_SIZE, DB_MAX_OVERFLOW, DB_POOL_TIMEOUT, DB_POOL_RECYCLE in app/core/config.py, passed to create_engine in app/db/engine.py, logged once per process). Tune with env, not code.
+- Budget: workers x (pool_size + max_overflow) + workers (one LISTEN each) <= max_connections minus headroom. Today 2 x 15 + 2 = 32 of 100; redo the sum when changing WEB_CONCURRENCY or the pool.
+
 ## Long-running work (ingest jobs)
 - POST /ingest records an ingest_job row and returns 202; BackgroundTasks only dispatches run_ingest_job(job_id), which reads everything else from the row.
 - The job row is the only truth: no job state in process memory (there are 2 workers). Data and final status commit in one transaction; failures are stored as client-safe messages.

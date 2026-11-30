@@ -288,6 +288,20 @@ conn.execute(text("SELECT count(*) FROM instrument_source WHERE source = :s"), {
 <h2>Why not the ORM Session here?</h2>
 <p>The ORM shines when you load an object graph, change a few attributes and let the Session work out the <code>UPDATE</code>s: admin-style CRUD on rich domain objects. This project mostly moves batches of rows and runs specific queries, where Core is clearer and faster. The rule in <code>CLAUDE.md</code>: Core-style statements by default; a Session only for small single-row work, if ever.</p>
 
+<h2 id="pool">Connection pool settings and the connection budget</h2>
+<p>The engine keeps a pool of open connections per process. Its size used to be SQLAlchemy's defaults, hidden in code; now they are settings (<code>app/core/config.py</code>), passed to <code>create_engine</code> in <code>app/db/engine.py</code> and logged once per process:</p>
+<table>
+  <tr><th>Env var</th><th>Default</th><th>Meaning</th></tr>
+  <tr><td><code>DB_POOL_SIZE</code></td><td>5</td><td>Connections kept open in the pool.</td></tr>
+  <tr><td><code>DB_MAX_OVERFLOW</code></td><td>10</td><td>Extra connections allowed under load, closed again when returned.</td></tr>
+  <tr><td><code>DB_POOL_TIMEOUT</code></td><td>30</td><td>Seconds a caller waits for a free connection before <code>QueuePool limit … reached</code>.</td></tr>
+  <tr><td><code>DB_POOL_RECYCLE</code></td><td>1800</td><td>Seconds after which a connection is replaced, so none outlives a server or proxy idle timeout.</td></tr>
+</table>
+<p><strong>Why it matters here.</strong> Two uvicorn workers each have their own pool <em>and</em> their own LISTEN connection, and an ingest job commits a short transaction per row for its progress bar. PostgreSQL has a hard <code>max_connections</code> (100 by default) shared by everything connected to it. So the pool is a budget, written next to the values in <code>docker-compose.yml</code>:</p>
+<pre><code>workers × (pool_size + max_overflow) + workers (one LISTEN each)  ≤  max_connections − headroom
+      2 × (5 + 10)                    + 2                          =  32 of 100</code></pre>
+<p>The headroom is for psql, migrations, tests and anything else. Raising <code>WEB_CONCURRENCY</code> or a pool value means redoing the sum; it is an env change, not a code change. Validation (<code>Field(ge=1)</code> and so on) makes a nonsense value fail at start-up rather than under load.</p>
+
 <h2>Performance notes</h2>
 <ul>
   <li><strong>Batch writes</strong>: one <code>execute(insert(T), list_of_dicts)</code> instead of a loop of single inserts. SQLAlchemy sends them efficiently in batches.</li>

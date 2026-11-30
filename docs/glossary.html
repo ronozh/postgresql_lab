@@ -74,7 +74,7 @@
   <dd>The <code>Engine</code> owns the connection pool; one per process (<code>get_engine()</code>). A <code>Connection</code> is one checked-out database connection; repositories receive one from the service.</dd>
 
   <dt>Connection pool</dt>
-  <dd>Open database connections kept by the engine for reuse: 5, plus up to 10 extra under load, by default. See <a href="uvicorn.html">uvicorn and ASGI</a> (capacity) and <a href="sqlalchemy.html">SQLAlchemy</a>.</dd>
+  <dd>Open database connections kept by the engine for reuse, one pool per worker process: 5, plus up to 10 extra under load (<code>DB_POOL_SIZE</code>, <code>DB_MAX_OVERFLOW</code>). All pools together must stay below Postgres's <code>max_connections</code>; see <a href="sqlalchemy.html#pool">the connection budget</a>. See <a href="uvicorn.html">uvicorn and ASGI</a> (capacity) and <a href="sqlalchemy.html">SQLAlchemy</a>.</dd>
 
   <dt>ContextVar</dt>
   <dd>A variable with one value per request (per async task or thread context). Used to carry a request id into log lines. See <a href="middleware.html">Middleware</a>.</dd>
