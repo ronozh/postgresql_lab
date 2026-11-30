@@ -460,7 +460,7 @@ def domain_error_handler(request: Request, exc: DomainError) -&gt; JSONResponse:
 <ul>
   <li>Only the service knows that a unique violation <em>on this insert</em> means "this instrument already exists for this source". A global <code>IntegrityError</code> handler would have to guess, and would turn a bug (a different constraint, say a <code>CHECK</code>) into a polite 409 instead of a visible 500.</li>
   <li>The translation sits inside the savepoint, so the caller's transaction stays usable (<a href="#transactions">the savepoint trap</a>).</li>
-  <li>The service writes the client message and logs the raw database text. Here is a real duplicate ingest job:</li>
+  <li>The service writes the client message and logs the raw database text. Here is a real duplicate ingest job that got past the service's own check (two jobs racing), so the constraint fired; the normal path names the clashing ISINs instead (<a href="request-lifecycle.html#duplicates">the duplicate policy</a>):</li>
 </ul>
 <pre><code>ERROR   app.instrument.service: Duplicate instrument, savepoint rolled back: duplicate key value violates unique constraint "uq_instrument_source_isin_source"
 DETAIL:  Key (isin, source)=(AU00BD000011, VENDOR_C) already exists.

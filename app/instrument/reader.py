@@ -10,6 +10,9 @@ log = logging.getLogger(__name__)
 @dataclass
 class ReadResult:
     rows: list[dict] = field(default_factory=list)
+    # The file's line number for each row, in step with rows, so errors can
+    # point at the exact line to fix.
+    row_lines: list[int] = field(default_factory=list)
     lines_read: int = 0
     # Line numbers, not just a count, so callers and tests can see exactly
     # which lines were skipped.
@@ -50,5 +53,17 @@ def read_jsonl(file_path: str) -> ReadResult:
                 continue
 
             result.rows.append(obj)
+            result.row_lines.append(line_no)
 
     return result
+
+
+def find_duplicate_isins(result: ReadResult) -> dict[str, list[int]]:
+    """ISINs that appear on more than one line -> those line numbers.
+
+    In file order (by first appearance). Empty when every ISIN is unique.
+    """
+    lines_by_isin: dict[str, list[int]] = {}
+    for row, line_no in zip(result.rows, result.row_lines):
+        lines_by_isin.setdefault(row["isin"], []).append(line_no)
+    return {isin: lines for isin, lines in lines_by_isin.items() if len(lines) > 1}

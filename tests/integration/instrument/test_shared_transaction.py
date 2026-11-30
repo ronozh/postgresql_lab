@@ -43,7 +43,7 @@ def test_duplicate_in_shared_transaction_leaves_it_usable(service, clean_engine)
     with clean_engine.begin() as conn:
         service.ingest_rows(conn, [ROW_1], "VENDOR_A")
 
-        with pytest.raises(DuplicateInstrument):
+        with pytest.raises(DuplicateInstrument, match="isin=AU0000TEST01"):
             service.ingest_rows(conn, [ROW_1], "VENDOR_A")
 
         # Without a savepoint, Postgres would now reject every statement with
@@ -52,4 +52,25 @@ def test_duplicate_in_shared_transaction_leaves_it_usable(service, clean_engine)
         service.ingest_rows(conn, [ROW_2], "VENDOR_A")
 
     # Only the failed call was undone; the rest of the transaction committed.
+    assert count_rows(clean_engine) == 2
+
+
+def test_constraint_violation_in_shared_transaction_leaves_it_usable(
+    service, clean_engine, monkeypatch
+):
+    # The race path: the existence check sees nothing, so the INSERT itself
+    # violates the unique constraint. Only the savepoint keeps the caller's
+    # transaction usable after that.
+    from app.instrument import repository
+
+    with clean_engine.begin() as conn:
+        service.ingest_rows(conn, [ROW_1], "VENDOR_A")
+        monkeypatch.setattr(repository, "existing_isins", lambda conn, source, isins: [])
+
+        with pytest.raises(DuplicateInstrument):
+            service.ingest_rows(conn, [ROW_1], "VENDOR_A")
+
+        assert service.get_instrument_in(conn, "VENDOR_A", ROW_1["isin"]).isin == ROW_1["isin"]
+        service.ingest_rows(conn, [ROW_2], "VENDOR_A")
+
     assert count_rows(clean_engine) == 2

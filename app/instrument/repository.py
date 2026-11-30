@@ -8,7 +8,18 @@ This is the only file to change when comparing insert strategies later
 
 from uuid import UUID
 
-from sqlalchemy import Connection, RowMapping, func, insert, select, update
+from sqlalchemy import (
+    ARRAY,
+    Connection,
+    RowMapping,
+    Text,
+    any_,
+    bindparam,
+    func,
+    insert,
+    select,
+    update,
+)
 
 from app.db.models import IngestJob, InstrumentSource
 
@@ -31,6 +42,18 @@ def insert_instruments(conn: Connection, rows: list[dict], source: str) -> int:
     # All-or-nothing transaction: if the caller's commit succeeds, every row
     # is in. That is more reliable than the driver's executemany rowcount.
     return len(values)
+
+
+def existing_isins(conn: Connection, source: str, isins: list[str]) -> list[str]:
+    """Which of these ISINs are already stored for this source."""
+    # isin = ANY(:isins) sends the whole list as ONE array parameter. An
+    # IN (...) clause would send one parameter per ISIN, and Postgres allows
+    # at most 65,535 per statement: a large vendor file would break it.
+    query = select(InstrumentSource.isin).where(
+        InstrumentSource.source == source,
+        InstrumentSource.isin == any_(bindparam("isins", isins, type_=ARRAY(Text))),
+    )
+    return list(conn.execute(query).scalars())
 
 
 def get_instrument(conn: Connection, source: str, isin: str) -> RowMapping | None:

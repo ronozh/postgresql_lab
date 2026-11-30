@@ -99,25 +99,32 @@ curl -s localhost:8000/instruments/VENDOR_B/AU0000ACGB03
 ```bash
 # same request again: 202, but the job ends failed
 curl -s localhost:8000/ingest/jobs/<job_id>
-# {…,"status":"failed",…,"error":"Instrument already exists for this source: source=VENDOR_A",…}
+# {…,"status":"failed",…,"error":"Instrument already exists for this source: source=VENDOR_A
+#   isin=AU0000ACGB01, AU0000ACGB02, AU0000ACGB03, AU0000ACGB04, AU0000ACGB05 and 5 more",…}
 
-docker compose logs api   # the raw Postgres error is in the log, not the job:
-# ERROR app.instrument.service: Duplicate instrument, savepoint rolled back: duplicate key value
-#   violates unique constraint "uq_instrument_source_isin_source"
-#   DETAIL:  Key (isin, source)=(AU0000ACGB01, VENDOR_A) already exists.
+docker compose logs api
+# WARNING [<request id>] app.instrument.service: Instruments already stored, nothing inserted: source=VENDOR_A count=10
+# WARNING [<request id>] app.instrument.service: Ingest job failed: job_id=… error=Instrument already exists …
 ```
 
-- The table allows one row per `(isin, source)`. All 10 pairs already exist,
-  so the first row of the new batch violates the unique constraint.
-- Postgres stops at the first violation and fails the transaction. It
-  reports only the first clashing key, and that goes to the log: the client
-  gets a clean message, never raw database text (constraint names, SQL).
+- The policy is **reject the whole file**: a file is loaded completely or not
+  at all, nothing skipped, nothing overwritten. Before inserting, the service
+  asks which of the file's ISINs are already stored for the source, and names
+  them (first five). A file that repeats an ISIN is rejected before any
+  database work, with the line numbers. Skipping duplicates would silently
+  drop vendor data; upserting would silently overwrite what was stored.
+- The unique constraint on `(isin, source)` stays as the final guard: if two
+  jobs race past the check, it fires for the second one.
+- On that race path Postgres stops at the first violation and reports only
+  the first clashing key. That raw text goes to the log; the client gets a
+  clean message, never database text (constraint names, SQL).
 - The rows and the job's final status are one transaction (`engine.begin()`
   in `run_ingest_job`), so it all rolls back: the table still has exactly 10
   rows, and a separate transaction marks the job `failed`.
-- Identity values used by the failed insert are not given back (sequences
-  ignore rollbacks), so the next successful insert has a gap in `id`. That
-  is expected. Never rely on ids being contiguous.
+- When an insert did run and was rolled back (the race path), its identity
+  values are not given back (sequences ignore rollbacks), so the next
+  successful insert has a gap in `id`. That is expected. Never rely on ids
+  being contiguous.
 
 The same file under `"source": "VENDOR_B"` succeeds (20 rows), because each
 `(isin, source)` pair is new.
@@ -356,11 +363,12 @@ uv pip install -r requirements-dev.txt
 .venv/bin/pytest -m "not integration"    # same as the first, by marker
 ```
 
-- **unit** (22): `read_jsonl()` on fixture files (valid, bad lines,
+- **unit** (30): `read_jsonl()` on fixture files (valid, bad lines,
   duplicates); the ER diagram is in sync with the models and renders types
   correctly; every table lives in `app/db/models/` and the package imports
   every model module; the SSE wire format; pool settings from env and their
-  validation; the request id on log records. No DB, no app.
+  validation; the request id on log records; finding duplicate ISINs in a
+  file and the duplicate messages (first five, line numbers). No DB, no app.
 - **api** (30): FastAPI `TestClient` with the service replaced by a fake
   through `dependency_overrides`. Checks status codes, bodies and the
   arguments passed to the service: `POST /ingest` (202 + `Location` + the
@@ -373,7 +381,7 @@ uv pip install -r requirements-dev.txt
   checks the domain-error handler: each kind's status, the fallback 400, the
   `{"detail": ...}` shape, and that a crash's text never reaches the client.
   No DB.
-- **integration** (20): one `postgres:16` container per session
+- **integration** (23): one `postgres:16` container per session
   (testcontainers). `alembic upgrade head` runs against it, tables are
   truncated before each test, and the real service is used: ingest → 10
   rows; again → `DuplicateInstrument` and still 10 rows; other source → 20

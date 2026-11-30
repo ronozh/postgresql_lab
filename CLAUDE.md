@@ -53,6 +53,7 @@ Python 3.12, FastAPI (sync `def` endpoints; the one exception is the async SSE s
 - Alembic and gen_erd see tables only via `import app.db.models`; tests/unit/test_db_models.py fails if a model module isn't imported there or a table lives elsewhere.
 - Don't hard-code constraint names; the naming convention generates them.
 - One business action = one transaction. Raw files are the source of truth; never silently drop or overwrite data.
+- Duplicate policy: reject the whole file. A file is loaded completely or not at all; nothing is skipped, nothing overwritten. An ISIN repeated inside the file -> DuplicateInFile (InvalidInput), found in Python before any DB work, with line numbers. An ISIN already stored for the source -> DuplicateInstrument (Conflict), found by repository.existing_isins (one array parameter, isin = ANY(:isins), never IN with a bind per ISIN) inside ingest_rows's savepoint; the 23505 catch stays for races. Messages name the first 5 clashes. Not skip (ON CONFLICT DO NOTHING silently drops vendor data, and the job would say succeeded for a partial file); not upsert (silently overwrites what was stored; corrections are a later, explicit feature using payload_hash).
 
 ## TDD (default for every change)
 - Every behaviour change starts with a failing test at the lowest level that can express it. Run it; it must fail for the expected reason.

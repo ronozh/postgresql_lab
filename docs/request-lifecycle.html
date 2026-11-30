@@ -137,10 +137,10 @@
 <h2>2. The job: work in the background, record every step</h2>
 <p>After the response is sent, the same worker runs <code>run_ingest_job</code> in its thread pool. It takes only the job id and reads everything else from the row, so a queue consumer could call it unchanged.</p>
 <ol>
-  <li><strong>Read the file</strong> outside any transaction (slow work never holds a connection).</li>
+  <li><strong>Read the file</strong> outside any transaction (slow work never holds a connection), and reject a file that repeats an ISIN, before any database work (<a href="#duplicates">the duplicate policy</a>).</li>
   <li><strong>Running.</strong> One short transaction sets <code>status = 'running'</code> and <code>rows_total</code>.</li>
   <li><strong>Progress.</strong> For each row: the demo delay (<code>INGEST_SIMULATED_DELAY_PER_ROW_SECONDS</code>, 0.1 s in Compose), then a short transaction that sets <code>rows_processed</code>. Each is committed at once, so other connections can see it.</li>
-  <li><strong>Data and final status in one transaction.</strong> <code>ingest_rows(conn, …)</code> inserts all rows (inside a savepoint) and <code>status = 'succeeded'</code> is set on the same connection. The rows exist if and only if the job says succeeded.</li>
+  <li><strong>Data and final status in one transaction.</strong> <code>ingest_rows(conn, …)</code> checks for ISINs already stored, then inserts all rows (inside a savepoint) and <code>status = 'succeeded'</code> is set on the same connection. The rows exist if and only if the job says succeeded.</li>
   <li><strong>Failure.</strong> If anything raises, that transaction rolls back (no rows), and a separate transaction sets <code>status = 'failed'</code> with a message a client may see: the duplicate's <code>Instrument already exists for this source: source=…</code>, or <code>Unexpected error; see the server log</code> for a bug, whose traceback is logged. The job is never left <code>running</code> by an exception.</li>
 </ol>
 <p>Every one of these UPDATEs runs <code>pg_notify('ingest_job', job_id)</code> in its own transaction (<code>repository.update_job</code>). Postgres delivers a notification only when the transaction commits and drops it on rollback, so a notification never describes a state that isn't stored.</p>
@@ -153,6 +153,22 @@
   <li><strong>One fresh read per notification.</strong> Each notification wakes the stream, which re-reads the row and sends the whole job. Several waiting notifications cost one read.</li>
   <li><strong>Keepalive and end.</strong> A <code>: keepalive</code> comment every 15 s keeps proxies from closing a quiet stream. After <code>succeeded</code> or <code>failed</code> the server ends the stream and the page closes its EventSource.</li>
 </ol>
+
+<h2 id="duplicates">The duplicate policy: reject the whole file</h2>
+<p>Vendors re-send files, and sometimes repeat a line. The rule: <strong>a file is loaded completely or not at all; nothing is skipped and nothing is overwritten.</strong> If any ISIN in the file is repeated, or is already stored for the same source, the job ends <code>failed</code>, nothing is inserted, and the error says exactly what to fix:</p>
+<pre><code>Duplicate ISIN in file: AU0000ACGB01 on lines 1 and 3
+Instrument already exists for this source: source=VENDOR_A isin=AU0000ACGB01, AU0000ACGB02, AU0000ACGB03, AU0000ACGB04, AU0000ACGB05 and 5 more</code></pre>
+<p>Two checks, both before the insert, and one final guard:</p>
+<ol>
+  <li><strong>Inside the file</strong>, in Python, before any database work: the reader keeps each row's line number, <code>find_duplicate_isins</code> groups them by ISIN, and the service raises <code>DuplicateInFile</code> (an <code>InvalidInput</code>: the file itself is wrong). The job goes from <code>queued</code> straight to <code>failed</code>.</li>
+  <li><strong>Against stored rows</strong>, inside <code>ingest_rows</code>'s savepoint: <code>repository.existing_isins(conn, source, isins)</code> asks which of the file's ISINs exist, passing them as one array parameter (<code>isin = ANY(:isins)</code>; an <code>IN (...)</code> list would need one parameter per ISIN and break past Postgres's 65,535). Any hit raises <code>DuplicateInstrument</code> (a <code>Conflict</code>) naming the first five.</li>
+  <li><strong>The race</strong>: two jobs for the same source can both pass check 2 before either inserts. The unique constraint on <code>(isin, source)</code> then fires for the second; the service turns SQLSTATE 23505 into the same <code>DuplicateInstrument</code>, naming only the source, because the database's own text never goes into a client message.</li>
+</ol>
+<p>Both messages are safe to show: ISINs and line numbers are the client's own data. Rejected alternatives:</p>
+<ul>
+  <li><strong>Skip duplicates</strong> (<code>ON CONFLICT DO NOTHING</code>): silently drops vendor data, breaking the rule that files are the source of truth and nothing is silently dropped; and the job would say <code>succeeded</code> for a file that wasn't fully loaded.</li>
+  <li><strong>Upsert</strong> (<code>ON CONFLICT DO UPDATE</code>): silently overwrites what was stored, so what the vendor sent before is lost. Corrections and re-sends will be an explicit, later feature (versions, using <code>payload_hash</code>), not a side effect of ingest.</li>
+</ul>
 
 <h2>Why LISTEN/NOTIFY, and why lost notifications are fine</h2>
 <ul>
@@ -169,7 +185,7 @@
   <tr><td>404</td><td><code>InputFileNotFound</code> (service, a <code>NotFound</code>) → handler</td><td>No file at <code>file_path</code> inside the container. No job is created.</td></tr>
   <tr><td>422</td><td>FastAPI validation</td><td>Body missing a field or of the wrong type. Service not called.</td></tr>
   <tr><td>job <span class="green">succeeded</span></td><td><code>run_ingest_job</code></td><td>All valid rows committed, in the same transaction as the status.</td></tr>
-  <tr><td>job <span class="red">failed</span></td><td><code>run_ingest_job</code></td><td>Nothing inserted; <code>error</code> says why (e.g. an <code>(isin, source)</code> already exists).</td></tr>
+  <tr><td>job <span class="red">failed</span></td><td><code>run_ingest_job</code></td><td>Nothing inserted; <code>error</code> says why: a repeated ISIN with its line numbers, or the ISINs already stored for the source (<a href="#duplicates">the duplicate policy</a>).</td></tr>
   <tr><td>404 on <code>/ingest/jobs/{id}</code> and <code>…/events</code></td><td><code>IngestJobNotFound</code> → handler</td><td>No such job.</td></tr>
   <tr><td><span class="red">500</span></td><td>anything unexpected in a request</td><td>A bug. Logged with a traceback.</td></tr>
 </table>

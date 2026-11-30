@@ -21,12 +21,13 @@ from sqlalchemy.exc import IntegrityError
 from app.core.errors import DomainError
 from app.instrument import repository
 from app.instrument.errors import (
+    DuplicateInFile,
     DuplicateInstrument,
     IngestJobNotFound,
     InputFileNotFound,
     InstrumentNotFound,
 )
-from app.instrument.reader import read_jsonl
+from app.instrument.reader import ReadResult, find_duplicate_isins, read_jsonl
 from app.instrument.schemas import (
     IngestAccepted,
     IngestResult,
@@ -60,6 +61,7 @@ class InstrumentService:
         except FileNotFoundError:
             log.error("File not found: %s", file_path)
             raise InputFileNotFound(file_path) from None
+        self._reject_duplicates_in_file(parsed)
 
         try:
             # One business action = one transaction, and this method is the
@@ -87,24 +89,36 @@ class InstrumentService:
         Raises DuplicateInstrument if any row clashes with a stored one. The
         caller's transaction is still usable afterwards.
         """
+        if not rows:
+            return 0
         try:
             # A savepoint, so a failure undoes only this insert. Without it
             # Postgres marks the whole transaction as aborted, and a caller
             # that catches the error could not run another statement.
             with conn.begin_nested():
+                # Policy: the whole file or nothing. Name the clashes (first
+                # five, in file order) so the vendor knows what to fix.
+                file_isins = [row["isin"] for row in rows]
+                stored = set(repository.existing_isins(conn, source, file_isins))
+                if stored:
+                    clashes = [isin for isin in file_isins if isin in stored]
+                    log.warning(
+                        "Instruments already stored, nothing inserted: source=%s count=%d",
+                        source, len(clashes),
+                    )
+                    raise DuplicateInstrument(source, clashes)
                 return repository.insert_instruments(conn, rows, source)
         except IntegrityError as exc:
             # Only duplicates become a domain error. Any other constraint
             # failure is a bug, and should surface as one (500).
             if getattr(exc.orig, "sqlstate", None) != UNIQUE_VIOLATION:
                 raise
-            # Only the savepoint is rolled back; the caller decides the rest.
-            # The raw Postgres text (constraint name, SQL DETAIL) goes to the
-            # log only: the error's message is what clients see.
+            # Another job inserted the same ISINs between our check and our
+            # insert: the unique constraint is the final guard. Only the
+            # savepoint is rolled back; the caller decides the rest. The raw
+            # Postgres text goes to the log only.
             log.error("Duplicate instrument, savepoint rolled back: %s", exc.orig)
-            raise DuplicateInstrument(
-                f"Instrument already exists for this source: source={source}"
-            ) from exc
+            raise DuplicateInstrument(source) from exc
 
     def get_instrument(self, source: str, isin: str) -> StoredInstrument:
         """Raises InstrumentNotFound if there is no row for (source, isin)."""
@@ -159,6 +173,7 @@ class InstrumentService:
             # transaction; each status change is its own short transaction,
             # committed at once so other connections can see it.
             parsed = read_jsonl(job.file_path)
+            self._reject_duplicates_in_file(parsed)
             self._update(job_id, status="running", rows_total=len(parsed.rows))
             log.info("Ingest job running: job_id=%s rows=%d", job_id, len(parsed.rows))
             for done in range(1, len(parsed.rows) + 1):
@@ -183,6 +198,17 @@ class InstrumentService:
             # job "running".
             log.exception("Ingest job crashed: job_id=%s", job_id)
             self._fail(job_id, "Unexpected error; see the server log")
+
+    @staticmethod
+    def _reject_duplicates_in_file(parsed: ReadResult) -> None:
+        """Policy: a repeated ISIN inside one file rejects the whole file.
+
+        Checked in Python, before any database work: the reader knows the
+        line numbers, so the message can point at the lines to fix.
+        """
+        clashes = find_duplicate_isins(parsed)
+        if clashes:
+            raise DuplicateInFile(clashes)
 
     def _update(self, job_id: UUID, **values) -> None:
         with self._engine.begin() as conn:

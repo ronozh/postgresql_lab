@@ -35,9 +35,10 @@ def test_bad_lines_are_counted_and_skipped(fixture_file):
     assert result.lines_failed == 4
 
 
-def test_duplicates_are_not_the_readers_concern(fixture_file):
-    # The reader parses; whether an ISIN may appear twice is a database rule
-    # (the unique constraint), tested at the integration level.
+def test_reader_parses_duplicates_without_judging_them(fixture_file):
+    # The reader parses; whether an ISIN may appear twice is the duplicate
+    # policy's business (find_duplicate_isins, the service), tested in
+    # test_duplicates.py and at the integration level.
     result = read_jsonl(fixture_file("instrument/duplicates.jsonl"))
 
     assert result.lines_read == 3
