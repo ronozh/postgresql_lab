@@ -465,91 +465,130 @@
 
 <h2 id="service">app/instrument/service.py: the business flow</h2>
 <p class="file"><code>app/instrument/service.py</code></p>
-<pre class="listing"><code><span class="ln"> 1</span>  &quot;&quot;&quot;Business flow for instruments, and the transaction boundary.
-<span class="ln"> 2</span>
-<span class="ln"> 3</span>  No HTTP here (no status codes, no HTTPException) and no SQL (that is in the
-<span class="ln"> 4</span>  repository). The service decides what happens and in which transaction.
-<span class="ln"> 5</span>  &quot;&quot;&quot;
-<span class="ln"> 6</span>
-<span class="ln"> 7</span>  import logging
-<span class="ln"> 8</span>
-<span class="ln"> 9</span>  from sqlalchemy import Engine
-<span class="ln">10</span>  from sqlalchemy.exc import IntegrityError
-<span class="ln">11</span>
-<span class="ln">12</span>  from app.instrument import repository
-<span class="ln">13</span>  from app.instrument.errors import (
-<span class="ln">14</span>      DuplicateInstrument,
-<span class="ln">15</span>      InputFileNotFound,
-<span class="ln">16</span>      InstrumentNotFound,
-<span class="ln">17</span>  )
-<span class="ln">18</span>  from app.instrument.reader import read_jsonl
-<span class="ln">19</span>  from app.instrument.schemas import IngestResult, StoredInstrument
-<span class="ln">20</span>
-<span class="ln">21</span>  log = logging.getLogger(__name__)
-<span class="ln">22</span>
-<span class="ln">23</span>  # Postgres SQLSTATE for unique_violation. We match on the code rather than
-<span class="ln">24</span>  # the message text, which can change between versions and locales.
-<span class="ln">25</span>  UNIQUE_VIOLATION = &quot;23505&quot;
-<span class="ln">26</span>
-<span class="ln">27</span>
-<span class="ln">28</span>  class InstrumentService:
-<span class="ln">29</span>      # The engine is passed in, not imported: the app passes the real one,
-<span class="ln">30</span>      # integration tests pass one pointing at a throwaway container.
-<span class="ln">31</span>      def __init__(self, engine: Engine):
-<span class="ln">32</span>          self._engine = engine
-<span class="ln">33</span>
-<span class="ln">34</span>      def ingest_file(self, file_path: str, source: str) -&gt; IngestResult:
-<span class="ln">35</span>          log.info(&quot;Ingest started: file=%s source=%s&quot;, file_path, source)
-<span class="ln">36</span>
-<span class="ln">37</span>          try:
-<span class="ln">38</span>              parsed = read_jsonl(file_path)
-<span class="ln">39</span>          except FileNotFoundError:
-<span class="ln">40</span>              log.error(&quot;File not found: %s&quot;, file_path)
-<span class="ln">41</span>              raise InputFileNotFound(file_path) from None
-<span class="ln">42</span>
-<span class="ln">43</span>          try:
-<span class="ln">44</span>              # One business action = one transaction. begin() commits when the
-<span class="ln">45</span>              # block ends and rolls back if anything inside raises, so a single
-<span class="ln">46</span>              # duplicate rejects the whole batch.
-<span class="ln">47</span>              with self._engine.begin() as conn:
-<span class="ln">48</span>                  rows_inserted = repository.insert_instruments(conn, parsed.rows, source)
-<span class="ln">49</span>          except IntegrityError as exc:
-<span class="ln">50</span>              # Only duplicates become a domain error. Any other constraint
-<span class="ln">51</span>              # failure is a bug, and should surface as one (500).
-<span class="ln">52</span>              if getattr(exc.orig, &quot;sqlstate&quot;, None) != UNIQUE_VIOLATION:
-<span class="ln">53</span>                  raise
-<span class="ln">54</span>              # By now the rollback has already happened.
-<span class="ln">55</span>              log.error(&quot;Ingest rolled back, nothing inserted: %s&quot;, exc.orig)
-<span class="ln">56</span>              raise DuplicateInstrument(str(exc.orig)) from exc
-<span class="ln">57</span>
-<span class="ln">58</span>          result = IngestResult(
-<span class="ln">59</span>              lines_read=parsed.lines_read,
-<span class="ln">60</span>              rows_inserted=rows_inserted,
-<span class="ln">61</span>              lines_failed=parsed.lines_failed,
-<span class="ln">62</span>          )
-<span class="ln">63</span>          log.info(&quot;Ingest finished: %s&quot;, result.model_dump())
-<span class="ln">64</span>          return result
-<span class="ln">65</span>
-<span class="ln">66</span>      def get_instrument(self, source: str, isin: str) -&gt; StoredInstrument:
-<span class="ln">67</span>          &quot;&quot;&quot;Raises InstrumentNotFound if there is no row for (source, isin).&quot;&quot;&quot;
-<span class="ln">68</span>          # connect(), not begin(): a single read has nothing to commit. The
-<span class="ln">69</span>          # connection still runs in a transaction, rolled back on close.
-<span class="ln">70</span>          with self._engine.connect() as conn:
-<span class="ln">71</span>              row = repository.get_instrument(conn, source, isin)
-<span class="ln">72</span>          if row is None:
-<span class="ln">73</span>              raise InstrumentNotFound(source, isin)
-<span class="ln">74</span>          return StoredInstrument(**row)</code></pre>
+<pre class="listing"><code><span class="ln">  1</span>  &quot;&quot;&quot;Business flow for instruments, and the transaction boundary.
+<span class="ln">  2</span>
+<span class="ln">  3</span>  No HTTP here (no status codes, no HTTPException) and no SQL (that is in the
+<span class="ln">  4</span>  repository). The service decides what happens and in which transaction.
+<span class="ln">  5</span>
+<span class="ln">  6</span>  Each action comes in two forms. The outer method (ingest_file,
+<span class="ln">  7</span>  get_instrument) owns the transaction: it borrows a connection from the
+<span class="ln">  8</span>  engine, and commits or rolls back. The inner method (ingest_rows,
+<span class="ln">  9</span>  get_instrument_in) takes the caller&#x27;s Connection and never commits, so
+<span class="ln"> 10</span>  another service can combine it with its own writes in one transaction.
+<span class="ln"> 11</span>  &quot;&quot;&quot;
+<span class="ln"> 12</span>
+<span class="ln"> 13</span>  import logging
+<span class="ln"> 14</span>
+<span class="ln"> 15</span>  from sqlalchemy import Connection, Engine
+<span class="ln"> 16</span>  from sqlalchemy.exc import IntegrityError
+<span class="ln"> 17</span>
+<span class="ln"> 18</span>  from app.instrument import repository
+<span class="ln"> 19</span>  from app.instrument.errors import (
+<span class="ln"> 20</span>      DuplicateInstrument,
+<span class="ln"> 21</span>      InputFileNotFound,
+<span class="ln"> 22</span>      InstrumentNotFound,
+<span class="ln"> 23</span>  )
+<span class="ln"> 24</span>  from app.instrument.reader import read_jsonl
+<span class="ln"> 25</span>  from app.instrument.schemas import IngestResult, StoredInstrument
+<span class="ln"> 26</span>
+<span class="ln"> 27</span>  log = logging.getLogger(__name__)
+<span class="ln"> 28</span>
+<span class="ln"> 29</span>  # Postgres SQLSTATE for unique_violation. We match on the code rather than
+<span class="ln"> 30</span>  # the message text, which can change between versions and locales.
+<span class="ln"> 31</span>  UNIQUE_VIOLATION = &quot;23505&quot;
+<span class="ln"> 32</span>
+<span class="ln"> 33</span>
+<span class="ln"> 34</span>  class InstrumentService:
+<span class="ln"> 35</span>      # The engine is passed in, not imported: the app passes the real one,
+<span class="ln"> 36</span>      # integration tests pass one pointing at a throwaway container. Only the
+<span class="ln"> 37</span>      # outer methods use it; the inner ones work on the caller&#x27;s connection.
+<span class="ln"> 38</span>      def __init__(self, engine: Engine):
+<span class="ln"> 39</span>          self._engine = engine
+<span class="ln"> 40</span>
+<span class="ln"> 41</span>      def ingest_file(self, file_path: str, source: str) -&gt; IngestResult:
+<span class="ln"> 42</span>          log.info(&quot;Ingest started: file=%s source=%s&quot;, file_path, source)
+<span class="ln"> 43</span>
+<span class="ln"> 44</span>          # Read and parse before opening the transaction, so a slow file
+<span class="ln"> 45</span>          # doesn&#x27;t hold a pooled connection and an open transaction.
+<span class="ln"> 46</span>          try:
+<span class="ln"> 47</span>              parsed = read_jsonl(file_path)
+<span class="ln"> 48</span>          except FileNotFoundError:
+<span class="ln"> 49</span>              log.error(&quot;File not found: %s&quot;, file_path)
+<span class="ln"> 50</span>              raise InputFileNotFound(file_path) from None
+<span class="ln"> 51</span>
+<span class="ln"> 52</span>          try:
+<span class="ln"> 53</span>              # One business action = one transaction, and this method is the
+<span class="ln"> 54</span>              # top of the action, so it owns it. begin() commits when the
+<span class="ln"> 55</span>              # block ends and rolls back if anything inside raises, so a
+<span class="ln"> 56</span>              # single duplicate rejects the whole batch.
+<span class="ln"> 57</span>              with self._engine.begin() as conn:
+<span class="ln"> 58</span>                  rows_inserted = self.ingest_rows(conn, parsed.rows, source)
+<span class="ln"> 59</span>          except DuplicateInstrument:
+<span class="ln"> 60</span>              # By now the rollback has already happened.
+<span class="ln"> 61</span>              log.error(&quot;Ingest rolled back, nothing inserted&quot;)
+<span class="ln"> 62</span>              raise
+<span class="ln"> 63</span>
+<span class="ln"> 64</span>          result = IngestResult(
+<span class="ln"> 65</span>              lines_read=parsed.lines_read,
+<span class="ln"> 66</span>              rows_inserted=rows_inserted,
+<span class="ln"> 67</span>              lines_failed=parsed.lines_failed,
+<span class="ln"> 68</span>          )
+<span class="ln"> 69</span>          log.info(&quot;Ingest finished: %s&quot;, result.model_dump())
+<span class="ln"> 70</span>          return result
+<span class="ln"> 71</span>
+<span class="ln"> 72</span>      def ingest_rows(self, conn: Connection, rows: list[dict], source: str) -&gt; int:
+<span class="ln"> 73</span>          &quot;&quot;&quot;Insert rows inside the caller&#x27;s transaction; never commits.
+<span class="ln"> 74</span>
+<span class="ln"> 75</span>          Raises DuplicateInstrument if any row clashes with a stored one. The
+<span class="ln"> 76</span>          caller&#x27;s transaction is still usable afterwards.
+<span class="ln"> 77</span>          &quot;&quot;&quot;
+<span class="ln"> 78</span>          try:
+<span class="ln"> 79</span>              # A savepoint, so a failure undoes only this insert. Without it
+<span class="ln"> 80</span>              # Postgres marks the whole transaction as aborted, and a caller
+<span class="ln"> 81</span>              # that catches the error could not run another statement.
+<span class="ln"> 82</span>              with conn.begin_nested():
+<span class="ln"> 83</span>                  return repository.insert_instruments(conn, rows, source)
+<span class="ln"> 84</span>          except IntegrityError as exc:
+<span class="ln"> 85</span>              # Only duplicates become a domain error. Any other constraint
+<span class="ln"> 86</span>              # failure is a bug, and should surface as one (500).
+<span class="ln"> 87</span>              if getattr(exc.orig, &quot;sqlstate&quot;, None) != UNIQUE_VIOLATION:
+<span class="ln"> 88</span>                  raise
+<span class="ln"> 89</span>              # Only the savepoint is rolled back; the caller decides the rest.
+<span class="ln"> 90</span>              log.error(&quot;Duplicate instrument, savepoint rolled back: %s&quot;, exc.orig)
+<span class="ln"> 91</span>              raise DuplicateInstrument(str(exc.orig)) from exc
+<span class="ln"> 92</span>
+<span class="ln"> 93</span>      def get_instrument(self, source: str, isin: str) -&gt; StoredInstrument:
+<span class="ln"> 94</span>          &quot;&quot;&quot;Raises InstrumentNotFound if there is no row for (source, isin).&quot;&quot;&quot;
+<span class="ln"> 95</span>          # connect(), not begin(): a single read has nothing to commit. The
+<span class="ln"> 96</span>          # connection still runs in a transaction, rolled back on close.
+<span class="ln"> 97</span>          with self._engine.connect() as conn:
+<span class="ln"> 98</span>              return self.get_instrument_in(conn, source, isin)
+<span class="ln"> 99</span>
+<span class="ln">100</span>      def get_instrument_in(
+<span class="ln">101</span>          self, conn: Connection, source: str, isin: str
+<span class="ln">102</span>      ) -&gt; StoredInstrument:
+<span class="ln">103</span>          &quot;&quot;&quot;get_instrument on the caller&#x27;s connection, so it also sees rows
+<span class="ln">104</span>          that transaction has written but not yet committed.&quot;&quot;&quot;
+<span class="ln">105</span>          row = repository.get_instrument(conn, source, isin)
+<span class="ln">106</span>          if row is None:
+<span class="ln">107</span>              raise InstrumentNotFound(source, isin)
+<span class="ln">108</span>          return StoredInstrument(**row)</code></pre>
 <ol class="lines">
-  <li><span class="ln">L25</span> The SQLSTATE for a unique violation, named. Matching the code is stable; matching message text is not.</li>
-  <li><span class="ln">L31–32</span> The engine is a constructor argument, not imported: the app passes the real one, integration tests pass one pointing at a throwaway container. This is dependency injection without a framework.</li>
-  <li><span class="ln">L35</span> An INFO line with the identifiers someone will search for.</li>
-  <li><span class="ln">L37–41</span> Read and parse <em>before</em> opening the transaction, so a database connection is held only for the insert. <code>FileNotFoundError</code> (a technical error) becomes <code>InputFileNotFound</code> (a domain error); <code>from None</code> drops the original, which adds nothing.</li>
-  <li><span class="ln">L47–48</span> <strong>The transaction boundary.</strong> <code>engine.begin()</code> commits when the block ends normally and rolls back if anything inside raises. One business action, one transaction.</li>
-  <li><span class="ln">L49–53</span> Catch narrowly: only <code>IntegrityError</code>, and of those only unique violations. Any other constraint failure is a bug and is re-raised unchanged with a bare <code>raise</code>, to surface as a 500.</li>
-  <li><span class="ln">L55–56</span> By now the rollback has already happened. Log once, here, and raise the domain error; <code>from exc</code> keeps the database error in the traceback.</li>
-  <li><span class="ln">L58–64</span> Build the result from the parse counts and the insert count; log it; return a schema object.</li>
-  <li><span class="ln">L70–71</span> <code>engine.connect()</code> for a read: nothing to commit. The connection is released as soon as the block ends, before the result is built.</li>
-  <li><span class="ln">L72–74</span> "Not found" is a business outcome, so it is a domain error, not <code>None</code> passed up to the router. <code>StoredInstrument(**row)</code> maps the row to the response schema (and validates it).</li>
+  <li><span class="ln">L6–10</span> The shape of every service method that touches the database: an <em>outer</em> method that owns the transaction and an <em>inner</em> one that runs on the caller's connection. <a href="layers.html#transactions">Writing each layer: who owns the transaction</a> explains why.</li>
+  <li><span class="ln">L31</span> The SQLSTATE for a unique violation, named. Matching the code is stable; matching message text is not.</li>
+  <li><span class="ln">L38–39</span> The engine is a constructor argument, not imported: the app passes the real one, integration tests pass one pointing at a throwaway container. This is dependency injection without a framework. Only the outer methods use it.</li>
+  <li><span class="ln">L42</span> An INFO line with the identifiers someone will search for.</li>
+  <li><span class="ln">L46–50</span> Read and parse <em>before</em> opening the transaction, so a database connection is held only for the insert. <code>FileNotFoundError</code> (a technical error) becomes <code>InputFileNotFound</code> (a domain error); <code>from None</code> drops the original, which adds nothing.</li>
+  <li><span class="ln">L57–58</span> <strong>The transaction boundary.</strong> <code>engine.begin()</code> borrows a connection from the pool, commits when the block ends normally and rolls back if anything inside raises. The insert itself is delegated to the inner method, on this connection. One business action, one transaction.</li>
+  <li><span class="ln">L59–62</span> If the inner method raised <code>DuplicateInstrument</code>, <code>begin()</code> has already rolled the whole batch back. Log that, then re-raise the same error with a bare <code>raise</code>.</li>
+  <li><span class="ln">L64–70</span> Build the result from the parse counts and the insert count; log it; return a schema object.</li>
+  <li><span class="ln">L72</span> The inner write method. It takes a <code>Connection</code> that is already in a transaction and never commits: whoever called it decides. A future price load can call it and then insert prices on the same connection, so both commit or neither does.</li>
+  <li><span class="ln">L82–83</span> <code>begin_nested()</code> issues a <code>SAVEPOINT</code>. If the insert fails, only the work since the savepoint is undone and the caller's transaction stays usable. Without it, Postgres would reject every later statement with "current transaction is aborted" (<a href="sqlalchemy.html">SQLAlchemy</a> covers savepoints).</li>
+  <li><span class="ln">L84–88</span> Catch narrowly: only <code>IntegrityError</code>, and of those only unique violations. Any other constraint failure is a bug and is re-raised unchanged with a bare <code>raise</code>, to surface as a 500.</li>
+  <li><span class="ln">L89–91</span> Log what happened here (only the savepoint was rolled back) and raise the domain error; <code>from exc</code> keeps the database error in the traceback.</li>
+  <li><span class="ln">L97–98</span> <code>engine.connect()</code> for a read: nothing to commit. The connection is released as soon as the block ends.</li>
+  <li><span class="ln">L100–104</span> The inner read: the same lookup on the caller's connection, so it also sees rows that transaction has written but not yet committed.</li>
+  <li><span class="ln">L106–108</span> "Not found" is a business outcome, so it is a domain error, not <code>None</code> passed up to the router. <code>StoredInstrument(**row)</code> maps the row to the response schema (and validates it).</li>
 </ol>
 
 <h2 id="router">app/instrument/router.py: HTTP only</h2>

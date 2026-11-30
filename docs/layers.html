@@ -51,6 +51,7 @@
 <div class="learn"><strong>You will learn</strong>
 <ul>
   <li>Which layer owns each concern: validation, business rules, transactions, SQL, HTTP status, logging.</li>
+  <li>Who owns the transaction when one action spans several services, and why inner methods take a <code>Connection</code>.</li>
   <li>A template and the rules for schemas, router, service, repository, errors and models.</li>
   <li>Naming conventions, HTTP design rules, and a review checklist.</li>
 </ul></div>
@@ -62,7 +63,7 @@
   <tr><td>HTTP: paths, methods, status codes</td><td></td><td><strong>✓</strong></td><td></td><td></td><td></td></tr>
   <tr><td>Domain error → status code</td><td></td><td><strong>✓</strong></td><td></td><td></td><td></td></tr>
   <tr><td>Business rules and flow</td><td></td><td></td><td><strong>✓</strong></td><td></td><td></td></tr>
-  <tr><td>Opening, committing a transaction</td><td></td><td></td><td><strong>✓</strong></td><td></td><td></td></tr>
+  <tr><td>Opening, committing a transaction</td><td></td><td></td><td><strong>✓</strong> (outer method only)</td><td></td><td></td></tr>
   <tr><td>Raising domain errors</td><td></td><td></td><td><strong>✓</strong></td><td></td><td></td></tr>
   <tr><td>Business log lines</td><td></td><td></td><td><strong>✓</strong></td><td></td><td></td></tr>
   <tr><td>SQL statements</td><td></td><td></td><td></td><td><strong>✓</strong></td><td></td></tr>
@@ -110,14 +111,17 @@ class ThingService:
     def __init__(self, engine: Engine):
         self._engine = engine
 
-    def add_things(self, batch: ThingBatch) -&gt; ThingResult:
+    def add_things(self, batch: ThingBatch) -&gt; ThingResult:       # outer: owns the transaction
         log.info("Add things: source=%s rows=%d", batch.source, len(batch.items))
         rows = prepare(batch)                       # pure work first, outside the transaction
         with self._engine.begin() as conn:          # one business action = one transaction
-            inserted = repository.insert_things(conn, rows)
+            inserted = self.add_thing_rows(conn, rows)
         result = ThingResult(received=len(rows), inserted=inserted)
         log.info("Add things finished: %s", result.model_dump())
         return result
+
+    def add_thing_rows(self, conn: Connection, rows: list[dict]) -&gt; int:   # inner: never commits
+        return repository.insert_things(conn, rows)
 
     def get_thing(self, key: str) -&gt; StoredThing:
         with self._engine.connect() as conn:        # read: nothing to commit
@@ -131,7 +135,7 @@ class ThingService:
   <li><strong>Rules</strong>:
     <ul>
       <li>Collaborators come in through <code>__init__</code> (the engine), so tests can pass a test engine.</li>
-      <li>One public method per business action; it opens <strong>one</strong> transaction with <code>engine.begin()</code> (writes) or <code>engine.connect()</code> (reads).</li>
+      <li>Every write has an <strong>outer</strong> method that opens <strong>one</strong> transaction with <code>engine.begin()</code>, and an <strong>inner</strong> <code>*_rows(conn, …)</code> / <code>*_in(conn, …)</code> method that does the work on a caller's connection and never commits. Reads use <code>engine.connect()</code>. See <a href="#transactions">Who owns the transaction</a>.</li>
       <li>Do slow work (file reading, parsing, calling other services) <em>before</em> or <em>after</em> the transaction, never inside it.</li>
       <li>Return schema objects, not rows; raise domain errors, not <code>None</code>, for business outcomes like "not found".</li>
       <li>Catch narrowly (<code>IntegrityError</code> + SQLSTATE), and re-raise what you don't understand.</li>
@@ -140,12 +144,7 @@ class ThingService:
 </ul>
 
 <h3>Several features in one action</h3>
-<p>When one business action spans features, the service that owns the action opens the transaction and passes the same connection to the other feature's repository functions:</p>
-<pre><code>with self._engine.begin() as conn:
-    instrument_repository.insert_instruments(conn, rows, source)   # other feature
-    repository.insert_prices(conn, source, price_rows)             # this feature
-# both committed together, or neither</code></pre>
-<p>Call another feature only through its <strong>service or repository functions</strong>, never its reader, router or schemas. When a read is enough, the price tutorial shows the pattern (<a href="tutorial.html">Tutorial</a>, step 5).</p>
+<p>The service that owns the action opens the transaction and passes the same connection to the other feature's inner service methods (or, for a simple read, its repository functions). Call another feature only through those, never its reader, router or schemas. The full rule, the reasons and a sketch are in <a href="#transactions">Who owns the transaction</a>; the tutorial shows a read (<a href="tutorial.html">Tutorial</a>, step 5).</p>
 
 <h2>repository.py</h2>
 <pre><code>def get_thing(conn: Connection, key: str) -&gt; RowMapping | None:
@@ -184,6 +183,150 @@ def insert_things(conn: Connection, rows: list[dict]) -&gt; int:
   <li><strong>Readers / parsers</strong> are pure functions from input to data: no database, no HTTP. They report bad input (line numbers) instead of failing the whole file. When there is one per vendor, <code>reader.py</code> becomes a <code>parsers/</code> folder with a registry keyed by vendor (growth rules in <a href="structure.html">Code structure</a>).</li>
 </ul>
 
+<h2 id="transactions">Who owns the transaction</h2>
+<p>The rule: <strong>every write in a service has two methods.</strong> The <em>outer</em> method is what a router or job calls; it opens and commits the transaction. The <em>inner</em> method (<code>*_rows(conn, …)</code> or <code>*_in(conn, …)</code>) takes a <code>Connection</code> that is already in a transaction and never commits. Only the top-level method of a business action commits; everything it calls joins its transaction. <code>InstrumentService</code> is the worked example (<a href="walkthrough.html#service">walkthrough</a>).</p>
+
+<h3>Engine and Connection</h3>
+<table>
+  <tr><th></th><th><code>Engine</code></th><th><code>Connection</code></th></tr>
+  <tr><td>What it is</td><td>Configuration plus a <strong>pool</strong> of database connections</td><td><strong>One</strong> connection borrowed from that pool</td></tr>
+  <tr><td>Lifetime</td><td>The whole process, shared by every thread</td><td>One block of code; returned to the pool afterwards</td></tr>
+  <tr><td>Transactions</td><td>Has none itself; <code>engine.begin()</code> borrows a connection and starts one on it</td><td>Holds at most one transaction at a time</td></tr>
+  <tr><td>Who uses it</td><td>Outer service methods</td><td>Inner service methods and repository functions</td></tr>
+</table>
+<p>The fact everything below rests on: <strong>a transaction lives on one connection.</strong> Two <code>engine.begin()</code> blocks borrow two connections and run two independent transactions, even when they share an engine. One commits without waiting for the other, so "one engine" doesn't mean "one transaction". Atomic work across services needs both to run on the same <code>Connection</code>, so it has to be passed down.</p>
+
+<h3>The use case: a price for an unknown instrument</h3>
+<p>Planned, not built yet. Vendors send price files and bond reference files as <strong>separate files</strong>, and a price can arrive before the reference file for its bond. The price load should then create a minimal instrument row for the unknown ISIN <em>and</em> insert the price, as one unit: both stored or neither.</p>
+<p>Suppose each service owned its own transaction. The price load would call the instrument service, which commits the new instrument on connection 1, and then insert the prices on connection 2. If a price row fails (a bad value, a constraint), connection 2 rolls back, but the instrument is already committed:</p>
+<ul>
+  <li>an <strong>orphan instrument</strong> stays in the database, created for a price that was never stored;</li>
+  <li>the <strong>retry is blocked</strong>: re-running the same file tries to create the same instrument again and hits a duplicate, so a file that failed once can fail forever;</li>
+  <li>the database no longer matches the files, which breaks the project rule that raw files are the source of truth.</li>
+</ul>
+
+<figure class="diagram">
+  <div class="canvas">
+    <svg viewBox="0 0 780 290" role="img" aria-label="Left, before: the price load calls InstrumentService, which inserts the instrument and commits on connection 1, then PriceService inserts the price on connection 2, which fails and rolls back; the orphan instrument stays and a retry hits a duplicate. Right, after: the outer price load method opens one transaction on connection 1 and passes it to InstrumentService.ensure_instruments_in and PriceService.add_price_rows; when the price insert fails, the rollback undoes both, nothing is stored and the retry starts clean.">
+      <defs>
+        <marker id="tx-arrow" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="7" markerHeight="7" orient="auto-start-reverse"><path d="M0,0 L10,5 L0,10 z" class="d-head"/></marker>
+      </defs>
+
+      <!-- before -->
+      <text class="d-t d-b" x="190" y="26" text-anchor="middle">Before: each service commits</text>
+      <rect class="d-box" x="110" y="44" width="160" height="44" rx="6"/>
+      <text class="d-t d-b" x="190" y="63" text-anchor="middle">price load</text>
+      <text class="d-m" x="190" y="79" text-anchor="middle">one price file</text>
+      <line class="d-edge" x1="160" y1="88" x2="108" y2="118" marker-end="url(#tx-arrow)"/>
+      <line class="d-edge" x1="220" y1="88" x2="272" y2="118" marker-end="url(#tx-arrow)"/>
+
+      <rect class="d-txn" x="20" y="120" width="160" height="120" rx="8"/>
+      <text class="d-m" x="100" y="139" text-anchor="middle">connection 1</text>
+      <text class="d-t d-b" x="100" y="163" text-anchor="middle">InstrumentService</text>
+      <text class="d-mono" x="100" y="185" text-anchor="middle">INSERT instrument</text>
+      <text class="d-t d-b d-c-ok" x="100" y="216" text-anchor="middle">COMMIT ✓</text>
+
+      <rect class="d-txn" x="200" y="120" width="160" height="120" rx="8"/>
+      <text class="d-m" x="280" y="139" text-anchor="middle">connection 2</text>
+      <text class="d-t d-b" x="280" y="163" text-anchor="middle">PriceService</text>
+      <text class="d-mono" x="280" y="185" text-anchor="middle">INSERT price ✗</text>
+      <text class="d-t d-b d-c-bad" x="280" y="216" text-anchor="middle">ROLLBACK</text>
+
+      <text class="d-t d-c-bad" x="190" y="270" text-anchor="middle">orphan instrument stays; a retry hits a duplicate</text>
+
+      <line class="d-life" x1="380" y1="14" x2="380" y2="280"/>
+
+      <!-- after -->
+      <text class="d-t d-b" x="581" y="26" text-anchor="middle">After: the outer method owns it</text>
+      <rect class="d-accent" x="476" y="44" width="210" height="44" rx="6"/>
+      <text class="d-t d-b" x="581" y="63" text-anchor="middle">price load (outer)</text>
+      <text class="d-m d-mono" x="581" y="79" text-anchor="middle">engine.begin() as conn</text>
+      <line class="d-edge" x1="581" y1="88" x2="581" y2="118" marker-end="url(#tx-arrow)"/>
+
+      <rect class="d-txn" x="392" y="120" width="378" height="120" rx="8"/>
+      <text class="d-m" x="581" y="139" text-anchor="middle">connection 1 · one transaction · conn passed down</text>
+      <rect class="d-box" x="401" y="148" width="178" height="62" rx="6"/>
+      <text class="d-t d-b" x="490" y="167" text-anchor="middle">InstrumentService</text>
+      <text class="d-mono" x="490" y="184" text-anchor="middle">ensure_instruments_in</text>
+      <text class="d-m" x="490" y="201" text-anchor="middle">INSERT instrument</text>
+      <rect class="d-box" x="583" y="148" width="178" height="62" rx="6"/>
+      <text class="d-t d-b" x="672" y="167" text-anchor="middle">PriceService</text>
+      <text class="d-mono" x="672" y="184" text-anchor="middle">add_price_rows</text>
+      <text class="d-m d-c-bad" x="672" y="201" text-anchor="middle">INSERT price ✗</text>
+      <text class="d-t d-b" x="581" y="229" text-anchor="middle">ROLLBACK undoes both</text>
+
+      <text class="d-t d-c-ok" x="581" y="270" text-anchor="middle">nothing stored; the retry starts clean</text>
+    </svg>
+  </div>
+  <figcaption>A transaction belongs to one connection. With two connections the instrument's commit can't be undone; with one, a failure anywhere rolls back everything.</figcaption>
+</figure>
+
+<h3>The pattern</h3>
+<p>From <code>app/instrument/service.py</code>, shortened:</p>
+<pre><code>class InstrumentService:
+    def __init__(self, engine: Engine):
+        self._engine = engine                      # only the outer methods use it
+
+    def ingest_file(self, file_path: str, source: str) -&gt; IngestResult:   # outer
+        parsed = read_jsonl(file_path)             # slow work first, no transaction yet
+        with self._engine.begin() as conn:         # owns the transaction
+            rows_inserted = self.ingest_rows(conn, parsed.rows, source)
+        return IngestResult(...)                   # committed by now
+
+    def ingest_rows(self, conn: Connection, rows: list[dict], source: str) -&gt; int:   # inner
+        try:
+            with conn.begin_nested():              # SAVEPOINT: see the trap below
+                return repository.insert_instruments(conn, rows, source)
+        except IntegrityError as exc:
+            ...                                    # unique violation -&gt; DuplicateInstrument
+
+    def get_instrument(self, source: str, isin: str) -&gt; StoredInstrument:          # outer read
+        with self._engine.connect() as conn:
+            return self.get_instrument_in(conn, source, isin)
+
+    def get_instrument_in(self, conn: Connection, source: str, isin: str) -&gt; StoredInstrument:
+        ...                                        # sees the caller's uncommitted rows</code></pre>
+<ul>
+  <li><strong>Outer methods</strong> are the only ones that touch the engine. They do slow work (file reads, parsing, HTTP calls) <em>before</em> opening the transaction, so a connection isn't held while waiting.</li>
+  <li><strong>Inner methods</strong> take <code>conn</code> as their first argument after <code>self</code>, never call <code>commit()</code>, <code>begin()</code> or <code>rollback()</code> on it, and keep the domain logic (error translation, rules), so callers get the same behaviour as the outer method.</li>
+  <li><strong>Simple reads</strong> may keep only their own connection. Add a <code>*_in</code> read when a caller needs to read inside its transaction, for example to see rows it just wrote.</li>
+  <li><strong>The router doesn't change.</strong> It still calls one outer method; transactions stay out of the HTTP layer.</li>
+  <li>The tests in <code>tests/integration/instrument/test_shared_transaction.py</code> pin this down: a caller's rollback undoes <code>ingest_rows</code>, a caller's commit keeps it, and a duplicate leaves the caller's transaction usable.</li>
+</ul>
+
+<h3>The savepoint trap</h3>
+<p>When a statement fails inside a transaction, PostgreSQL marks the <strong>whole transaction</strong> as failed. Every later statement on that connection is refused until a rollback:</p>
+<pre><code>psycopg.errors.InFailedSqlTransaction: current transaction is aborted,
+commands ignored until end of transaction block</code></pre>
+<p>So catching the error in Python is not enough. An inner method that turns <code>IntegrityError</code> into <code>DuplicateInstrument</code> hands its caller a connection that can't run anything else, and the caller's next query fails with the error above instead of continuing. A <strong>savepoint</strong> fixes it: <code>with conn.begin_nested():</code> sends <code>SAVEPOINT</code>, and if the block raises, SQLAlchemy sends <code>ROLLBACK TO SAVEPOINT</code>. That undoes only the block, and the outer transaction carries on (<a href="sqlalchemy.html">SQLAlchemy</a>).</p>
+<ul>
+  <li>Use a savepoint where a caller <strong>might recover</strong> from the error: catch it, log it, try something else, keep the rest.</li>
+  <li>Skip it where there is no error to recover from. The tutorial's <code>add_price_rows</code> uses <code>ON CONFLICT DO NOTHING</code>, so a resent price is not an error.</li>
+  <li>The cost is one extra round trip per call. The test that proves it matters: remove <code>begin_nested()</code> and <code>test_duplicate_in_shared_transaction_leaves_it_usable</code> fails with exactly the error above.</li>
+</ul>
+
+<h3>A future price load, sketched</h3>
+<p>Not in the repository; this is the shape it will take. The outer method in the price feature owns the transaction and passes its connection to the instrument feature's inner method, then to its own:</p>
+<pre><code>class PriceService:
+    def __init__(self, engine: Engine, instruments: InstrumentService):
+        self._engine = engine
+        self._instruments = instruments            # injected, like the engine
+
+    def load_file(self, file_path: str, source: str) -&gt; PriceLoadResult:   # outer
+        parsed = read_price_file(file_path)         # slow work first
+        with self._engine.begin() as conn:          # one transaction for the whole file
+            created = self._instruments.ensure_instruments_in(conn, parsed.isins)
+            inserted = self.add_price_rows(conn, source, parsed.rows)
+        # both committed together, or neither
+        return PriceLoadResult(instruments_created=created, prices_inserted=inserted, ...)</code></pre>
+<p>Design points to settle when it is built:</p>
+<ul>
+  <li><strong>Auto-create with <code>INSERT … ON CONFLICT DO NOTHING</code></strong>, in a new inner method such as <code>ensure_instruments_in</code>, not <code>ingest_rows</code>. <code>ingest_rows</code> treats a duplicate as an error, so two price files with the same unknown ISIN loading at once would make one of them fail. <code>ON CONFLICT DO NOTHING</code> lets both succeed, and <code>RETURNING</code> tells you which rows were really created.</li>
+  <li><strong>Mark auto-created rows</strong>, for example with source <code>"auto_from_price"</code>, so they can be told apart from vendor data and completed when the reference file arrives.</li>
+  <li><strong>Mind the unique key.</strong> It is <code>(isin, source)</code>, so an <code>auto_from_price</code> row doesn't clash with the vendor's real row later: that ISIN then has two rows. "Is this ISIN unknown?" has to look across all sources, and whether the placeholder is kept, replaced or linked is a decision for that feature.</li>
+  <li><strong>Construct it with both dependencies</strong>: the provider becomes <code>PriceService(get_engine(), InstrumentService(get_engine()))</code>. Both share the one cached engine, and API tests still override the provider with a fake.</li>
+</ul>
+
 <h2>Naming conventions</h2>
 <table>
   <tr><th>Thing</th><th>Convention</th><th>Examples</th></tr>
@@ -191,7 +334,7 @@ def insert_things(conn: Connection, rows: list[dict]) -&gt; int:
   <tr><td>Table / model</td><td>singular snake_case table, CamelCase class</td><td><code>instrument_source</code> / <code>InstrumentSource</code></td></tr>
   <tr><td>Request schema</td><td><code>XxxRequest</code>, <code>XxxIn</code>, <code>XxxBatch</code>, <code>XxxFilter</code></td><td><code>IngestRequest</code>, <code>PriceIn</code>, <code>PriceFilter</code></td></tr>
   <tr><td>Response schema</td><td><code>StoredXxx</code>, <code>XxxResult</code>, <code>XxxPage</code></td><td><code>StoredInstrument</code>, <code>IngestResult</code></td></tr>
-  <tr><td>Service</td><td><code>XxxService</code>, methods are business verbs</td><td><code>ingest_file</code>, <code>add_prices</code>, <code>get_instrument</code></td></tr>
+  <tr><td>Service</td><td><code>XxxService</code>, methods are business verbs</td><td><code>ingest_file</code>, <code>add_prices</code>, <code>get_instrument</code>; inner: <code>ingest_rows</code>, <code>get_instrument_in</code></td></tr>
   <tr><td>Repository functions</td><td>SQL verbs</td><td><code>insert_instruments</code>, <code>get_instrument</code>, <code>list_prices</code></td></tr>
   <tr><td>Dependency provider</td><td><code>get_xxx_service</code>, alias <code>XxxServiceDep</code></td><td><code>get_instrument_service</code></td></tr>
   <tr><td>Domain error</td><td>the situation</td><td><code>InstrumentNotFound</code>, <code>DuplicateInstrument</code></td></tr>
@@ -230,6 +373,8 @@ def insert_things(conn: Connection, rows: list[dict]) -&gt; int:
   <tr><td>A table model returned as a response</td><td>API coupled to the schema</td><td>A response schema</td></tr>
   <tr><td><code>except Exception</code> in business code</td><td>Hides bugs</td><td>Catch the specific error</td></tr>
   <tr><td>Reading a file inside <code>engine.begin()</code></td><td>Holds a connection during slow I/O</td><td>Before the transaction</td></tr>
+  <tr><td>A service calling another service's outer method inside its own <code>engine.begin()</code></td><td>Two connections, two commits: partial results on failure</td><td>The other service's inner <code>*_rows</code> / <code>*_in</code> method, with your <code>conn</code></td></tr>
+  <tr><td><code>except IntegrityError</code> in an inner method without <code>begin_nested()</code></td><td>The caller's transaction is left aborted</td><td>Wrap the statement in a savepoint</td></tr>
   <tr><td>Importing another feature's reader or router</td><td>Breaks the cross-feature rule</td><td>Its service or repository functions</td></tr>
 </table>
 
@@ -237,7 +382,7 @@ def insert_things(conn: Connection, rows: list[dict]) -&gt; int:
 <ol>
   <li>Tests first, at the lowest level that can express each behaviour; the whole suite green (<a href="tdd.html">TDD</a>).</li>
   <li>Each concern in the layer that owns it (table above).</li>
-  <li>One transaction per business action, opened in the service, nothing slow inside it.</li>
+  <li>One transaction per business action, opened only by the top-level outer method, nothing slow inside it; every write also has an inner method that takes a <code>Connection</code> and never commits.</li>
   <li>Every route has a <code>response_model</code> and the right status code; every domain error it can get is mapped and tested.</li>
   <li>New table: model in <code>app/db/models/</code>, imported in <code>__init__.py</code>; reviewed migration; <code>alembic check</code> clean; <code>make docs</code>.</li>
   <li>Logs: business events at INFO with identifiers, no secrets, nothing logged twice.</li>

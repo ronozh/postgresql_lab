@@ -16,7 +16,8 @@ Python 3.12, FastAPI (sync `def` endpoints), SQLAlchemy 2.0 (declarative models,
 - New table: add it to app/db/models/<domain>.py, import it in models/__init__.py, then migrate.
 - New feature: new app/<feature>/ with the same files; tables go in app/db/models/.
 - Non-HTTP entry points (scheduled jobs, queue consumers): a thin jobs.py in the feature calling the same service.
-- Cross-feature calls: only through the other feature's service or repository functions; dependencies one way, no cycles. For a multi-feature action, the top-level service opens the transaction and passes the same Connection down.
+- Cross-feature calls: only through the other feature's service or repository functions; dependencies one way, no cycles.
+- Transactions: every write in a service has an outer method that owns the transaction (`with self._engine.begin() as conn`) and an inner `*_rows(conn, ...)` / `*_in(conn, ...)` method that takes a Connection and never commits. Only the top-level method of an action opens and commits; everything it calls (including other features' services) gets its conn. Do slow work (file reads, parsing, HTTP) before opening the transaction. Wrap the inner work in a savepoint (`conn.begin_nested()`) where a caller might recover from its error, or Postgres leaves the whole transaction aborted. Simple reads may keep their own connection.
 - Pluggable implementations (mappers, check rules, handlers, publishers): looked up by key from a registry, one file per implementation, never if/else chains.
 - Read and write APIs may later run as separate containers from the same image: keep routers thin, so splitting means separate read/write routers plus a second entry module, with no service changes.
 - These are rules for later: don't create jobs.py, registries or split routers until needed.

@@ -140,18 +140,24 @@ def update_price(conn: Connection, source: str, isin: str, price_date: date,
     )
     return conn.execute(stmt).mappings().one_or_none()
 
-# service.py
+# service.py: outer method owns the transaction, inner one joins the caller's
 def correct_price(self, source: str, isin: str, price_date: date,
                   correction: PriceCorrection) -&gt; StoredPrice:
     """A deliberate, logged overwrite. Raises PriceNotFound."""
     # exclude_unset: only the fields the client actually sent.
     changes = correction.model_dump(exclude_unset=True)
     with self._engine.begin() as conn:
-        row = repository.update_price(conn, source, isin, price_date, changes)
-    if row is None:
-        raise PriceNotFound(source, isin, price_date)
+        stored = self.correct_price_in(conn, source, isin, price_date, changes)
     log.warning("Price corrected: source=%s isin=%s date=%s changes=%s",
                 source, isin, price_date, changes)
+    return stored
+
+def correct_price_in(self, conn: Connection, source: str, isin: str,
+                     price_date: date, changes: dict) -&gt; StoredPrice:
+    """On the caller's transaction; never commits. Raises PriceNotFound."""
+    row = repository.update_price(conn, source, isin, price_date, changes)
+    if row is None:
+        raise PriceNotFound(source, isin, price_date)
     return StoredPrice(**row)
 
 # router.py
@@ -171,6 +177,7 @@ PATCH .../AU0000ACGB02/2026-11-28  {"price": "1"}      -&gt; 404 {"detail": "No 
   <li><strong><code>model_dump(exclude_unset=True)</code></strong> is the key to PATCH: it contains only the fields the client sent, so the others are left alone.</li>
   <li><strong>"Not sent" and "sent as null" are different.</strong> <code>Decimal | None = None</code> makes the field optional but also accepts an explicit <code>null</code>, which would reach a <code>NOT NULL</code> column and fail as a 500. The second check in the validator turns that into a 422.</li>
   <li><code>price_date: date</code> in the path is converted and validated like a query parameter.</li>
+  <li><strong>Two service methods</strong>, as for every write: <code>correct_price</code> owns the transaction and logs; <code>correct_price_in</code> does the work on a caller's connection, so another action can include a correction in its own transaction (<a href="layers.html#transactions">why</a>).</li>
   <li><strong>Tests</strong>: unit (empty body rejected), API (404 mapping, arguments), integration (only sent fields change).</li>
 </ul>
 
@@ -188,9 +195,13 @@ def delete_instrument(conn: Connection, source: str, isin: str) -&gt; bool:
 def delete_instrument(self, source: str, isin: str) -&gt; None:
     """Raises InstrumentNotFound if there is no such row."""
     with self._engine.begin() as conn:
-        if not repository.delete_instrument(conn, source, isin):
-            raise InstrumentNotFound(source, isin)
+        self.delete_instrument_in(conn, source, isin)
     log.info("Instrument deleted: source=%s isin=%s", source, isin)
+
+def delete_instrument_in(self, conn: Connection, source: str, isin: str) -&gt; None:
+    """On the caller's transaction; never commits."""
+    if not repository.delete_instrument(conn, source, isin):
+        raise InstrumentNotFound(source, isin)
 
 # router.py
 @router.delete("/instruments/{source}/{isin}", status_code=status.HTTP_204_NO_CONTENT)

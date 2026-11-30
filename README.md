@@ -135,10 +135,12 @@ Why this shape:
 - **Router: HTTP only.** It knows status codes and Pydantic schemas, nothing
   about SQL. It maps domain errors to HTTP: `InputFileNotFound` → 404,
   `DuplicateInstrument` → 409, `InstrumentNotFound` → 404.
-- **Service: business flow and the transaction boundary.** It owns
-  `with engine.begin() as conn:`, so one business action = one transaction.
-  It raises domain errors, never `HTTPException`, so a CLI or batch job could
-  reuse it.
+- **Service: business flow and the transaction boundary.** Each write has an
+  outer method that owns `with engine.begin() as conn:` (one business action =
+  one transaction) and an inner method that takes the caller's `Connection` and
+  never commits (`ingest_file` → `ingest_rows`), so another service can include
+  it in its own transaction. It raises domain errors, never `HTTPException`, so
+  a CLI or batch job could reuse it.
 - **Repository: SQL only.** Plain functions that take a `Connection`, run
   statements and never commit. This is the only file to change when trying
   bulk insert vs `ON CONFLICT` vs `COPY`.

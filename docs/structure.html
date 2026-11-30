@@ -64,7 +64,7 @@
   <tr><td colspan="2"><strong>app/instrument/</strong>: one feature, one folder, business code only</td></tr>
   <tr><td><code>schemas.py</code></td><td>Pydantic models crossing the API boundary: <code>IngestRequest</code>, <code>IngestResult</code>, <code>StoredInstrument</code>.</td></tr>
   <tr><td><code>router.py</code></td><td>HTTP only: parse the request, call the service, map domain errors to status codes. <code>get_instrument_service()</code> is the dependency.</td></tr>
-  <tr><td><code>service.py</code></td><td><code>InstrumentService</code>: the business flow, and the transaction boundary (<code>engine.begin()</code> / <code>connect()</code>). Raises domain errors.</td></tr>
+  <tr><td><code>service.py</code></td><td><code>InstrumentService</code>: the business flow, and the transaction boundary: outer methods open the transaction (<code>engine.begin()</code> / <code>connect()</code>), inner ones take the caller's <code>Connection</code>. Raises domain errors.</td></tr>
   <tr><td><code>repository.py</code></td><td>SQL only: functions that take a <code>Connection</code> and run statements on tables imported from <code>app.db.models</code>. Never commit.</td></tr>
   <tr><td><code>reader.py</code></td><td><code>read_jsonl()</code>: pure file parsing, no DB, no HTTP.</td></tr>
   <tr><td><code>errors.py</code></td><td>Domain exceptions: <code>InputFileNotFound</code>, <code>DuplicateInstrument</code>, <code>InstrumentNotFound</code>.</td></tr>
@@ -222,7 +222,7 @@
 <ul>
   <li><strong>Flat features, split when big.</strong> A feature folder stays flat; a file that outgrows itself becomes a same-named subfolder (e.g. <code>reader.py</code> → <code>parsers/</code> with one parser per vendor).</li>
   <li><strong>Non-HTTP entry points</strong> (scheduled jobs, queue consumers): a thin <code>jobs.py</code> in the feature that calls the same service.</li>
-  <li><strong>Multi-feature actions:</strong> the top-level service opens the transaction and passes the same <code>Connection</code> to the other features' repository functions, so one business action is still one transaction.</li>
+  <li><strong>Multi-feature actions:</strong> the top-level service opens the transaction and passes the same <code>Connection</code> to the other features' inner service methods (<code>*_rows(conn, …)</code>, <code>*_in(conn, …)</code>) or repository functions, so one business action is still one transaction (<a href="layers.html#transactions">why</a>).</li>
   <li><strong>Pluggable implementations</strong> (mappers, check rules, handlers, publishers) are looked up by key from a registry, one file per implementation, never if/else chains.</li>
   <li><strong>Separate read and write APIs</strong> may later run as separate containers from the same image. Routers stay thin, so splitting means separate read/write routers plus a second entry module, with no service changes.</li>
 </ul>

@@ -151,6 +151,9 @@
   <dt>ON CONFLICT (upsert)</dt>
   <dd>PostgreSQL's <code>INSERT … ON CONFLICT DO NOTHING / DO UPDATE</code>: decide what happens when a row's key already exists, in one statement. See <a href="sqlalchemy.html">SQLAlchemy</a>.</dd>
 
+  <dt>Outer / inner service method</dt>
+  <dd>The two methods every service write has. The outer one (<code>ingest_file</code>) opens and commits the transaction; the inner one (<code>ingest_rows(conn, …)</code>) works on a caller's <code>Connection</code> and never commits, so several services can share one transaction. See <a href="layers.html#transactions">Who owns the transaction</a>.</dd>
+
   <dt>Path operation</dt>
   <dd>One HTTP method plus one path, handled by one function (<code>@router.get("/instruments/{source}/{isin}")</code>). See <a href="fastapi.html">FastAPI</a>.</dd>
 
@@ -179,7 +182,7 @@
   <dd>Undoing everything a transaction did. Leaving <code>engine.begin()</code> with an exception rolls back.</dd>
 
   <dt>Savepoint</dt>
-  <dd>A transaction inside a transaction (<code>conn.begin_nested()</code>): rolling it back keeps the outer transaction going.</dd>
+  <dd>A transaction inside a transaction (<code>conn.begin_nested()</code>): rolling it back keeps the outer transaction going. Without one, a failed statement leaves the whole PostgreSQL transaction aborted (<a href="layers.html#transactions">the savepoint trap</a>).</dd>
 
   <dt>server_default</dt>
   <dd>A default applied by the database (<code>DEFAULT now()</code>), not by Python, so every writer gets the same value.</dd>
