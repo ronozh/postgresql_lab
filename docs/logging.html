@@ -115,10 +115,11 @@
 <h2>How this project configures it</h2>
 <pre><code>def setup_logging() -&gt; None:
     settings = get_settings()
+    install_log_record_factory()        # every record gets request_id
 
     logging.basicConfig(
         level=settings.log_level.upper(),
-        format="%(asctime)s %(levelname)-7s %(name)s: %(message)s",
+        format="%(asctime)s %(levelname)-7s [%(request_id)s] %(name)s: %(message)s",
         stream=sys.stdout,
         force=True,
     )
@@ -156,23 +157,29 @@ api-1  | INFO:     192.168.65.1:59845 - "GET /health HTTP/1.1" 200 OK</code></pr
   This works because uvicorn imports the app (and so runs <code>setup_logging()</code>) after configuring its own loggers.</li>
   <li><strong>Or</strong> give uvicorn a logging config file with <code>--log-config</code>, describing the same format.</li>
 </ul>
-<p>Result, verified with the request-id filter below added:</p>
-<pre><code>2026-11-30 08:15:09,498 INFO    app.instrument.service [abc123]: Ingest started: file=/data/bonds.jsonl source=VENDOR_A
-2026-11-30 08:15:09,498 INFO    uvicorn.error [abc123]: Application startup complete.
-2026-11-30 08:15:09,498 INFO    uvicorn.access [abc123]: 127.0.0.1:5000 - "GET /health HTTP/1.1" 200</code></pre>
+<p>Then uvicorn's lines use our format too (with <code>[-]</code> or the request's id in the request-id field).</p>
 
 <h2 id="request-id">A request id on every line</h2>
-<p>With many requests in flight, lines from different requests interleave. A request id ties them together. The <a href="middleware.html">request-id middleware</a> stores the id in a <code>ContextVar</code>; a logging <strong>filter</strong> copies it onto every record so the format can print it:</p>
-<pre><code>class RequestIdFilter(logging.Filter):
-    def filter(self, record: logging.LogRecord) -&gt; bool:
-        record.request_id = request_id_var.get()
-        return True        # never drops the record, only adds a field
+<p>With two workers, background jobs and event streams, lines from different requests interleave. The <a href="middleware.html#request-id">request-id middleware</a> keeps the current request's id in a <code>ContextVar</code>; a <strong>log record factory</strong> copies it onto every record, so the format can print <code>[%(request_id)s]</code>:</p>
+<pre><code>def install_log_record_factory() -&gt; None:
+    previous = logging.getLogRecordFactory()
+    if getattr(previous, "adds_request_id", False):     # safe to call twice
+        return
 
-handler = logging.StreamHandler(sys.stdout)
-handler.addFilter(RequestIdFilter())
-logging.basicConfig(level=level, handlers=[handler], force=True,
-    format="%(asctime)s %(levelname)-7s %(name)s [%(request_id)s]: %(message)s")</code></pre>
-<p>Put the filter on the <em>handler</em>, not a logger: handler filters see records from every logger that reaches it, including SQLAlchemy and uvicorn. Outside a request the variable's default (<code>"-"</code>) is printed.</p>
+    def factory(*args, **kwargs):
+        record = previous(*args, **kwargs)
+        record.request_id = request_id_var.get()         # "-" outside a request
+        return record
+
+    factory.adds_request_id = True
+    logging.setLogRecordFactory(factory)</code></pre>
+<p><strong>Why a factory and not a <code>logging.Filter</code>.</strong> A filter on a <em>logger</em> runs only for records logged on that logger, not for records propagated up from its children, so a filter on root would miss nearly everything. A filter on a <em>handler</em> works for that one handler, but any other handler (pytest's <code>caplog</code>, a second output) wouldn't get the field. The record factory runs when any record is created, from our code, SQLAlchemy, uvicorn or a test, so every record has <code>request_id</code> and the format can never fail on a missing field. It wraps the previous factory instead of replacing it, so other libraries' factories keep working.</p>
+<p><strong>Following one ingest.</strong> The POST, the background job (which runs inside the request's context) and its outcome share one id. Real lines from <code>docker compose logs api</code>, the request coming through nginx:</p>
+<pre><code>INFO    [-] app.db.listener: Listening for notifications on ingest_job
+INFO    [7a51b9603124e7f4c40bac64b9fbcf6b] app.instrument.service: Ingest job queued: job_id=673a49eb-… file=… source=VENDOR_RID
+INFO    [7a51b9603124e7f4c40bac64b9fbcf6b] app.instrument.service: Ingest job running: job_id=673a49eb-… rows=10
+INFO    [7a51b9603124e7f4c40bac64b9fbcf6b] app.instrument.service: Ingest job succeeded: job_id=673a49eb-…</code></pre>
+<p><code>docker compose logs api | grep 7a51b960</code> then shows that request and nothing else. Lines written outside any request (start-up, the listener) show <code>[-]</code>. The same id is in the response's <code>X-Request-ID</code> header, so a user can quote it from the browser's network tab.</p>
 
 <h2>Choosing a level</h2>
 <table>

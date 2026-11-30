@@ -9,7 +9,7 @@ const LABELS: Record<JobStatus, string> = {
 };
 
 export default function App() {
-  const [filePath, setFilePath] = useState("/data/bonds_100.jsonl");
+  const [objectKey, setObjectKey] = useState("instruments/bonds_100.jsonl");
   const [source, setSource] = useState("VENDOR_A");
   const [jobId, setJobId] = useState<string | null>(null);
   const [job, setJob] = useState<IngestJob | null>(null);
@@ -24,7 +24,7 @@ export default function App() {
     setRequestError(null);
     setJob(null);
     try {
-      setJobId(await startIngest(filePath, source));
+      setJobId(await startIngest(objectKey, source));
     } catch (error) {
       setRequestError((error as Error).message);
     }
@@ -39,8 +39,8 @@ export default function App() {
       <h1>Ingest instruments</h1>
       <form onSubmit={start}>
         <label>
-          File path
-          <input value={filePath} onChange={(e) => setFilePath(e.target.value)} />
+          Object key
+          <input value={objectKey} onChange={(e) => setObjectKey(e.target.value)} />
         </label>
         <label>
           Source

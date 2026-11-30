@@ -48,6 +48,7 @@
 <h1>API reference</h1>
 <p class="lead">Five endpoints, JSON plus one event stream. With Docker Compose the API is at <code>http://localhost:8000</code>, and the web page at <code>http://localhost:8088</code> (nginx, which also forwards <code>/ingest</code> to the API).</p>
 <p>FastAPI also serves an interactive version of this page, generated from the code: <a href="http://localhost:8000/docs">/docs</a> (Swagger UI), <a href="http://localhost:8000/redoc">/redoc</a>, and the raw schema at <a href="http://localhost:8000/openapi.json">/openapi.json</a>. Those need the stack running; this page doesn't.</p>
+<p>Every response carries an <code>X-Request-ID</code> header. The same id is on every log line the API wrote for that request (its ingest job included), so <code>docker compose logs api | grep &lt;id&gt;</code> shows exactly that request. Send your own <code>X-Request-ID</code> (letters, digits, <code>.</code>, <code>_</code>, <code>-</code>, at most 64) to have it reused; anything else is replaced.</p>
 <div class="note">After changing the code, rebuild (<code>docker compose up --build -d</code>) before calling a new endpoint: the running container still has the old routes and answers <code>{"detail": "Not Found"}</code>. See <a href="bootstrap.html#rebuild">Rebuilding</a> and <a href="bootstrap.html#troubleshooting">Troubleshooting</a>.</div>
 
 <h2 class="endpoint"><span class="method post">POST</span>/ingest</h2>
@@ -70,7 +71,7 @@ location: /ingest/jobs/8eb2df29-03ab-46c9-94c5-76404868f453
   <tr><td>404</td><td>No such file; no job is created</td><td><code>{"detail": "File not found: /data/nope.jsonl"}</code></td></tr>
   <tr><td>422</td><td>A field is missing or not a string</td><td><code>{"detail": [{"type": "missing", "loc": ["body", "source"], "msg": "Field required", ...}]}</code></td></tr>
 </table>
-<p>A file whose <code>(isin, source)</code> pairs already exist is no longer a 409: the job ends <code>failed</code>, with the reason in <code>error</code> and nothing inserted.</p>
+<p>A file is loaded completely or not at all (<a href="request-lifecycle.html#duplicates">the duplicate policy</a>). If it repeats an ISIN, or contains ISINs already stored for the source, the job ends <code>failed</code>, nothing is inserted, and <code>error</code> names what to fix: <code>Duplicate ISIN in file: AU0000ACGB01 on lines 1 and 3</code>, or <code>Instrument already exists for this source: source=VENDOR_A isin=AU0000ACGB01, … and 5 more</code>.</p>
 
 <h2 class="endpoint"><span class="method">GET</span>/ingest/jobs/{job_id}</h2>
 <p>The job's current state. <code>job_id</code> must be a UUID (otherwise 422).</p>
@@ -80,9 +81,13 @@ location: /ingest/jobs/8eb2df29-03ab-46c9-94c5-76404868f453
  "status": "running", "rows_total": 100, "rows_processed": 31, "error": null,
  "created_at": "2026-11-30T07:29:19.090774Z"}
 
-// 200, a duplicate file
+// 200, a file already loaded for this source
 {..., "status": "failed", "rows_total": 100, "rows_processed": 100,
- "error": "Instrument already exists for this source: source=VENDOR_E", ...}
+ "error": "Instrument already exists for this source: source=VENDOR_E isin=AU00BD000011, AU00BD000021, AU00BD000031, AU00BD000041, AU00BD000051 and 95 more", ...}
+
+// 200, a file that repeats an ISIN: rejected before any database work
+{..., "status": "failed", "rows_total": null, "rows_processed": 0,
+ "error": "Duplicate ISIN in file: AU0000ACGB01 on lines 1 and 3", ...}
 
 // 404
 {"detail": "Ingest job not found: job_id=00000000-0000-0000-0000-000000000000"}</code></pre>

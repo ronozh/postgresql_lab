@@ -78,7 +78,8 @@ class IngestJob(Base):
         Uuid, primary_key=True, server_default=func.gen_random_uuid()
     )
     source: Mapped[str] = mapped_column(Text)
-    file_path: Mapped[str] = mapped_column(Text)
+    # Where the file is in the vendor-file store, e.g. instruments/bonds.jsonl.
+    object_key: Mapped[str] = mapped_column(Text)
     status: Mapped[str] = mapped_column(Text)
     # Unknown until the file has been parsed.
     rows_total: Mapped[int | None] = mapped_column(Integer)

@@ -10,6 +10,7 @@ from app.instrument.service import InstrumentService
 
 
 @pytest.fixture
-def service(clean_engine):
-    # The real service, wired to the test database instead of the app's engine.
-    return InstrumentService(clean_engine)
+def service(clean_engine, fixture_files):
+    # The real service, wired to the test database instead of the app's
+    # engine, reading object keys from tests/fixtures/ ("instrument/valid.jsonl").
+    return InstrumentService(clean_engine, fixture_files)

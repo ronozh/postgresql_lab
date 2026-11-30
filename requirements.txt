@@ -8,3 +8,6 @@ psycopg[binary]==3.2.*
 pydantic-settings==2.6.*
 # Schema migrations (alembic/). Runs in the container before the API starts.
 alembic==1.20.*
+# S3 client for vendor files (app/storage/s3.py). Plain boto3, not the MinIO SDK,
+# so MinIO locally and real S3 later differ only in configuration.
+boto3==1.44.*

@@ -74,7 +74,7 @@
   <dd>The <code>Engine</code> owns the connection pool; one per process (<code>get_engine()</code>). A <code>Connection</code> is one checked-out database connection; repositories receive one from the service.</dd>
 
   <dt>Connection pool</dt>
-  <dd>Open database connections kept by the engine for reuse: 5, plus up to 10 extra under load, by default. See <a href="uvicorn.html">uvicorn and ASGI</a> (capacity) and <a href="sqlalchemy.html">SQLAlchemy</a>.</dd>
+  <dd>Open database connections kept by the engine for reuse, one pool per worker process: 5, plus up to 10 extra under load (<code>DB_POOL_SIZE</code>, <code>DB_MAX_OVERFLOW</code>). All pools together must stay below Postgres's <code>max_connections</code>; see <a href="sqlalchemy.html#pool">the connection budget</a>. See <a href="uvicorn.html">uvicorn and ASGI</a> (capacity) and <a href="sqlalchemy.html">SQLAlchemy</a>.</dd>
 
   <dt>ContextVar</dt>
   <dd>A variable with one value per request (per async task or thread context). Used to carry a request id into log lines. See <a href="middleware.html">Middleware</a>.</dd>
@@ -182,7 +182,7 @@
   <dd>The layer that only runs SQL, on a Connection it is given, and never commits.</dd>
 
   <dt>Request id</dt>
-  <dd>An identifier given to each request (or taken from <code>X-Request-Id</code>) and put on every log line, to group a request's logs. See <a href="middleware.html">Middleware</a> and <a href="logging.html#request-id">Logging</a>.</dd>
+  <dd>An identifier given to each request (or taken from a well-formed incoming <code>X-Request-ID</code>, which nginx sends), returned in the <code>X-Request-ID</code> response header and put on every log line written while serving it, the request's background job included. <code>docker compose logs api | grep &lt;id&gt;</code> shows one ingest end to end. See <a href="middleware.html#request-id">Middleware</a> and <a href="logging.html#request-id">Logging</a>.</dd>
 
   <dt>response_model</dt>
   <dd>The schema FastAPI validates and filters an endpoint's return value through, and documents in OpenAPI. See <a href="fastapi.html">FastAPI</a>.</dd>

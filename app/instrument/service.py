@@ -12,7 +12,6 @@ another service can combine it with its own writes in one transaction.
 
 import logging
 import time
-from pathlib import Path
 from uuid import UUID
 
 from sqlalchemy import Connection, Engine
@@ -21,18 +20,20 @@ from sqlalchemy.exc import IntegrityError
 from app.core.errors import DomainError
 from app.instrument import repository
 from app.instrument.errors import (
+    DuplicateInFile,
     DuplicateInstrument,
     IngestJobNotFound,
-    InputFileNotFound,
+    InputObjectNotFound,
     InstrumentNotFound,
 )
-from app.instrument.reader import read_jsonl
+from app.instrument.reader import ReadResult, find_duplicate_isins, read_jsonl
 from app.instrument.schemas import (
     IngestAccepted,
     IngestResult,
     StoredIngestJob,
     StoredInstrument,
 )
+from app.storage.base import FileSource
 
 log = logging.getLogger(__name__)
 
@@ -42,24 +43,27 @@ UNIQUE_VIOLATION = "23505"
 
 
 class InstrumentService:
-    # The engine is passed in, not imported: the app passes the real one,
-    # integration tests pass one pointing at a throwaway container. Only the
-    # outer methods use it; the inner ones work on the caller's connection.
-    def __init__(self, engine: Engine, delay_per_row: float = 0.0):
+    # The engine and the file source are passed in, not imported: the app
+    # passes the real ones, tests pass a throwaway database and a folder or a
+    # MinIO bucket. Only the outer methods use them; the inner ones work on
+    # the caller's connection.
+    def __init__(self, engine: Engine, files: FileSource, delay_per_row: float = 0.0):
         self._engine = engine
+        self._files = files
         # Simulated slowness for the demo (a setting); 0 in tests.
         self._delay_per_row = delay_per_row
 
-    def ingest_file(self, file_path: str, source: str) -> IngestResult:
-        log.info("Ingest started: file=%s source=%s", file_path, source)
+    def ingest_file(self, object_key: str, source: str) -> IngestResult:
+        log.info("Ingest started: key=%s source=%s", object_key, source)
 
         # Read and parse before opening the transaction, so a slow file
         # doesn't hold a pooled connection and an open transaction.
         try:
-            parsed = read_jsonl(file_path)
+            parsed = self._read(object_key)
         except FileNotFoundError:
-            log.error("File not found: %s", file_path)
-            raise InputFileNotFound(file_path) from None
+            log.error("Object not found: %s", object_key)
+            raise InputObjectNotFound(object_key) from None
+        self._reject_duplicates_in_file(parsed)
 
         try:
             # One business action = one transaction, and this method is the
@@ -87,24 +91,36 @@ class InstrumentService:
         Raises DuplicateInstrument if any row clashes with a stored one. The
         caller's transaction is still usable afterwards.
         """
+        if not rows:
+            return 0
         try:
             # A savepoint, so a failure undoes only this insert. Without it
             # Postgres marks the whole transaction as aborted, and a caller
             # that catches the error could not run another statement.
             with conn.begin_nested():
+                # Policy: the whole file or nothing. Name the clashes (first
+                # five, in file order) so the vendor knows what to fix.
+                file_isins = [row["isin"] for row in rows]
+                stored = set(repository.existing_isins(conn, source, file_isins))
+                if stored:
+                    clashes = [isin for isin in file_isins if isin in stored]
+                    log.warning(
+                        "Instruments already stored, nothing inserted: source=%s count=%d",
+                        source, len(clashes),
+                    )
+                    raise DuplicateInstrument(source, clashes)
                 return repository.insert_instruments(conn, rows, source)
         except IntegrityError as exc:
             # Only duplicates become a domain error. Any other constraint
             # failure is a bug, and should surface as one (500).
             if getattr(exc.orig, "sqlstate", None) != UNIQUE_VIOLATION:
                 raise
-            # Only the savepoint is rolled back; the caller decides the rest.
-            # The raw Postgres text (constraint name, SQL DETAIL) goes to the
-            # log only: the error's message is what clients see.
+            # Another job inserted the same ISINs between our check and our
+            # insert: the unique constraint is the final guard. Only the
+            # savepoint is rolled back; the caller decides the rest. The raw
+            # Postgres text goes to the log only.
             log.error("Duplicate instrument, savepoint rolled back: %s", exc.orig)
-            raise DuplicateInstrument(
-                f"Instrument already exists for this source: source={source}"
-            ) from exc
+            raise DuplicateInstrument(source) from exc
 
     def get_instrument(self, source: str, isin: str) -> StoredInstrument:
         """Raises InstrumentNotFound if there is no row for (source, isin)."""
@@ -123,15 +139,15 @@ class InstrumentService:
             raise InstrumentNotFound(source, isin)
         return StoredInstrument(**row)
 
-    def create_job(self, file_path: str, source: str) -> IngestAccepted:
-        """Record a queued ingest job. Raises InputFileNotFound, creating nothing."""
-        # Checked up front so a typo gets a 404 now, not a failed job later.
-        if not Path(file_path).is_file():
-            log.error("File not found: %s", file_path)
-            raise InputFileNotFound(file_path)
+    def create_job(self, object_key: str, source: str) -> IngestAccepted:
+        """Record a queued ingest job. Raises InputObjectNotFound, creating nothing."""
+        # Checked up front so a typo gets a 422 now, not a failed job later.
+        if not self._files.exists(object_key):
+            log.error("Object not found: %s", object_key)
+            raise InputObjectNotFound(object_key)
         with self._engine.begin() as conn:
-            job_id = repository.insert_job(conn, file_path, source)
-        log.info("Ingest job queued: job_id=%s file=%s source=%s", job_id, file_path, source)
+            job_id = repository.insert_job(conn, object_key, source)
+        log.info("Ingest job queued: job_id=%s key=%s source=%s", job_id, object_key, source)
         return IngestAccepted(job_id=job_id, status="queued")
 
     def get_job(self, job_id: UUID) -> StoredIngestJob:
@@ -158,7 +174,8 @@ class InstrumentService:
             # Slow work (reading, the per-row processing) runs outside any
             # transaction; each status change is its own short transaction,
             # committed at once so other connections can see it.
-            parsed = read_jsonl(job.file_path)
+            parsed = self._read(job.object_key)
+            self._reject_duplicates_in_file(parsed)
             self._update(job_id, status="running", rows_total=len(parsed.rows))
             log.info("Ingest job running: job_id=%s rows=%d", job_id, len(parsed.rows))
             for done in range(1, len(parsed.rows) + 1):
@@ -172,8 +189,8 @@ class InstrumentService:
                 repository.update_job(conn, job_id, status="succeeded")
             log.info("Ingest job succeeded: job_id=%s", job_id)
         except FileNotFoundError:
-            # The file was there at create_job, and has gone since.
-            self._fail(job_id, str(InputFileNotFound(job.file_path)))
+            # The object was there at create_job, and has gone since.
+            self._fail(job_id, str(InputObjectNotFound(job.object_key)))
         except DomainError as exc:
             # Expected outcomes (a duplicate): the data transaction has rolled
             # back; record why, in words a client may see.
@@ -183,6 +200,26 @@ class InstrumentService:
             # job "running".
             log.exception("Ingest job crashed: job_id=%s", job_id)
             self._fail(job_id, "Unexpected error; see the server log")
+
+    def _read(self, object_key: str) -> ReadResult:
+        """Stream and parse one object. Raises FileNotFoundError if missing.
+
+        Called before any transaction opens: reading may be slow (a large
+        object, a network store), and must not hold a database connection.
+        """
+        with self._files.open_lines(object_key) as lines:
+            return read_jsonl(lines)
+
+    @staticmethod
+    def _reject_duplicates_in_file(parsed: ReadResult) -> None:
+        """Policy: a repeated ISIN inside one file rejects the whole file.
+
+        Checked in Python, before any database work: the reader knows the
+        line numbers, so the message can point at the lines to fix.
+        """
+        clashes = find_duplicate_isins(parsed)
+        if clashes:
+            raise DuplicateInFile(clashes)
 
     def _update(self, job_id: UUID, **values) -> None:
         with self._engine.begin() as conn:

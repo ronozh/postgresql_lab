@@ -9,8 +9,8 @@ from app.instrument.errors import InstrumentNotFound
 pytestmark = pytest.mark.integration
 
 
-def test_get_instrument_returns_the_stored_row(service, fixture_file):
-    service.ingest_file(fixture_file("instrument/valid.jsonl"), "VENDOR_A")
+def test_get_instrument_returns_the_stored_row(service):
+    service.ingest_file("instrument/valid.jsonl", "VENDOR_A")
 
     found = service.get_instrument("VENDOR_A", "AU0000ACGB03")
 
@@ -30,9 +30,9 @@ def test_get_instrument_returns_the_stored_row(service, fixture_file):
     assert found.received_at.tzinfo is not None
 
 
-def test_get_instrument_is_scoped_to_its_source(service, fixture_file):
+def test_get_instrument_is_scoped_to_its_source(service):
     # The ISIN exists, but only for VENDOR_A: (source, isin) is the key.
-    service.ingest_file(fixture_file("instrument/valid.jsonl"), "VENDOR_A")
+    service.ingest_file("instrument/valid.jsonl", "VENDOR_A")
 
     with pytest.raises(InstrumentNotFound):
         service.get_instrument("VENDOR_B", "AU0000ACGB03")

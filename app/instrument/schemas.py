@@ -4,13 +4,26 @@ from datetime import datetime
 from typing import Any, Literal
 from uuid import UUID
 
-from pydantic import BaseModel
+from pydantic import BaseModel, Field, field_validator
 
 
 class IngestRequest(BaseModel):
     # A missing field is rejected with 422 before any of our code runs.
-    file_path: str
+    # An object key in the vendor-file store ("instruments/bonds_100.jsonl"),
+    # never a server path: the client can't point the API at arbitrary files.
+    object_key: str = Field(min_length=1, max_length=512)
     source: str
+
+    @field_validator("object_key")
+    @classmethod
+    def relative_without_dot_dot(cls, key: str) -> str:
+        # Keys are relative names inside the store. The local file source
+        # checks again, but a bad key should be a 422 before our code runs.
+        if key.startswith("/"):
+            raise ValueError("must be relative (no leading /)")
+        if ".." in key.split("/"):
+            raise ValueError("must not contain a '..' segment")
+        return key
 
 
 class IngestResult(BaseModel):
@@ -42,7 +55,7 @@ class IngestAccepted(BaseModel):
 class StoredIngestJob(BaseModel):
     job_id: UUID
     source: str
-    file_path: str
+    object_key: str
     status: JobStatus
     # rows_total is None until the file has been parsed.
     rows_total: int | None

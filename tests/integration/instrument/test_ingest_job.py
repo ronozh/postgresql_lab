@@ -6,7 +6,7 @@ from sqlalchemy import func, select
 
 from app.db.models import InstrumentSource
 from app.instrument import repository
-from app.instrument.errors import IngestJobNotFound, InputFileNotFound
+from app.instrument.errors import IngestJobNotFound, InputObjectNotFound
 
 pytestmark = pytest.mark.integration
 
@@ -26,8 +26,8 @@ def listen(postgres_url):
     conn.close()
 
 
-def test_job_runs_to_succeeded(service, clean_engine, fixture_file):
-    accepted = service.create_job(fixture_file("instrument/valid.jsonl"), "VENDOR_A")
+def test_job_runs_to_succeeded(service, clean_engine):
+    accepted = service.create_job("instrument/valid.jsonl", "VENDOR_A")
     assert accepted.status == "queued"
     assert service.get_job(accepted.job_id).status == "queued"
 
@@ -40,23 +40,40 @@ def test_job_runs_to_succeeded(service, clean_engine, fixture_file):
 
 
 def test_duplicate_job_fails_with_clean_error_and_no_new_rows(
-    service, clean_engine, fixture_file
+    service, clean_engine
 ):
-    service.ingest_file(fixture_file("instrument/valid.jsonl"), "VENDOR_A")
-    accepted = service.create_job(fixture_file("instrument/valid.jsonl"), "VENDOR_A")
+    service.ingest_file("instrument/valid.jsonl", "VENDOR_A")
+    accepted = service.create_job("instrument/valid.jsonl", "VENDOR_A")
 
     service.run_ingest_job(accepted.job_id)
 
     job = service.get_job(accepted.job_id)
     assert job.status == "failed"
     # The client-facing message, never the raw Postgres text.
-    assert job.error == "Instrument already exists for this source: source=VENDOR_A"
+    assert job.error == (
+        "Instrument already exists for this source: source=VENDOR_A "
+        "isin=AU0000ACGB01, AU0000ACGB02, AU0000ACGB03, AU0000ACGB04, AU0000ACGB05 "
+        "and 5 more"
+    )
     assert count_rows(clean_engine, InstrumentSource) == 10
 
 
-def test_missing_file_creates_no_job(service, clean_engine):
-    with pytest.raises(InputFileNotFound):
-        service.create_job("/data/nope.jsonl", "VENDOR_A")
+def test_job_with_a_duplicate_inside_the_file_fails_and_inserts_nothing(
+    service, clean_engine
+):
+    accepted = service.create_job("instrument/duplicates.jsonl", "VENDOR_A")
+
+    service.run_ingest_job(accepted.job_id)
+
+    job = service.get_job(accepted.job_id)
+    assert job.status == "failed"
+    assert job.error == "Duplicate ISIN in file: AU0000ACGB01 on lines 1 and 3"
+    assert count_rows(clean_engine, InstrumentSource) == 0
+
+
+def test_missing_object_creates_no_job(service, clean_engine):
+    with pytest.raises(InputObjectNotFound):
+        service.create_job("instrument/nope.jsonl", "VENDOR_A")
 
     with clean_engine.connect() as conn:
         assert conn.exec_driver_sql("SELECT count(*) FROM ingest_job").scalar_one() == 0
@@ -68,9 +85,9 @@ def test_unknown_job_raises(service, clean_engine):
 
 
 def test_every_status_change_is_notified_with_the_job_id(
-    service, clean_engine, fixture_file, listen
+    service, clean_engine, listen
 ):
-    accepted = service.create_job(fixture_file("instrument/valid.jsonl"), "VENDOR_A")
+    accepted = service.create_job("instrument/valid.jsonl", "VENDOR_A")
 
     service.run_ingest_job(accepted.job_id)
 
@@ -81,9 +98,9 @@ def test_every_status_change_is_notified_with_the_job_id(
 
 
 def test_notify_is_sent_on_commit_and_dropped_on_rollback(
-    service, clean_engine, fixture_file, listen
+    service, clean_engine, listen
 ):
-    accepted = service.create_job(fixture_file("instrument/valid.jsonl"), "VENDOR_A")
+    accepted = service.create_job("instrument/valid.jsonl", "VENDOR_A")
 
     with clean_engine.connect() as conn:
         tx = conn.begin()

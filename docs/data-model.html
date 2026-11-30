@@ -69,7 +69,7 @@
 <h3>Constraints</h3>
 <ul>
   <li><code>pk_instrument_source</code>: primary key on <code>id</code>.</li>
-  <li><code>uq_instrument_source_isin_source</code>: unique on <code>(isin, source)</code>. One row per ISIN per vendor; the same ISIN from another vendor is a separate row, so sources can be compared later. This is what makes a repeated ingest fail: the job ends <code>failed</code> and inserts nothing.</li>
+  <li><code>uq_instrument_source_isin_source</code>: unique on <code>(isin, source)</code>. One row per ISIN per vendor; the same ISIN from another vendor is a separate row, so sources can be compared later. The service checks for stored ISINs first, to name them in the error; the constraint is the final guard when two jobs race (<a href="request-lifecycle.html#duplicates">the duplicate policy</a>).</li>
 </ul>
 
 <h2>ingest_job</h2>

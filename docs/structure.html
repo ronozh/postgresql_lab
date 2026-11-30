@@ -53,9 +53,10 @@
 <table>
   <tr><th>Path</th><th>Role</th></tr>
   <tr><td><code>app/main.py</code></td><td>Entry point: <code>setup_logging()</code>, create the FastAPI app, include feature routers, the one domain-error handler, <code>/health</code>. No database work.</td></tr>
-  <tr><td colspan="2"><strong>app/core/</strong>: configuration, logging and error kinds; imports nothing from features</td></tr>
+  <tr><td colspan="2"><strong>app/core/</strong>: configuration, logging, request ids, error kinds, the event-stream format; imports nothing from features</td></tr>
   <tr><td><code>core/config.py</code></td><td><code>Settings</code> (database_url, log_level, sql_echo) from environment variables, cached by <code>get_settings()</code>.</td></tr>
   <tr><td><code>core/errors.py</code></td><td>The kinds of business error: <code>DomainError</code>, <code>NotFound</code>, <code>Conflict</code>, <code>InvalidInput</code>. Every feature error subclasses one; the handler in <code>main.py</code> maps them to status codes.</td></tr>
+  <tr><td><code>core/request_id.py</code></td><td><code>RequestIdMiddleware</code> (pure ASGI: an id per request, returned as <code>X-Request-ID</code>) and the log record factory that puts it on every log line.</td></tr>
   <tr><td><code>core/sse.py</code></td><td>The Server-Sent Events wire format: <code>format_event()</code> and the keepalive comment.</td></tr>
   <tr><td><code>core/logging.py</code></td><td><code>setup_logging()</code>: root logger to stdout; <code>SQL_ECHO=true</code> raises the <code>sqlalchemy.engine</code> logger to INFO.</td></tr>
   <tr><td colspan="2"><strong>app/db/</strong>: the database layer and every table; imports nothing from features (only <code>app.core.config</code>)</td></tr>

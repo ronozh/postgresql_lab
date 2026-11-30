@@ -17,7 +17,7 @@ def test_get_job_returns_its_state(client, fake_service):
     fake_service.result = StoredIngestJob(
         job_id=JOB_ID,
         source="VENDOR_A",
-        file_path="/data/bonds.jsonl",
+        object_key="instruments/bonds.jsonl",
         status="running",
         rows_total=100,
         rows_processed=37,
@@ -31,7 +31,7 @@ def test_get_job_returns_its_state(client, fake_service):
     assert response.json() == {
         "job_id": str(JOB_ID),
         "source": "VENDOR_A",
-        "file_path": "/data/bonds.jsonl",
+        "object_key": "instruments/bonds.jsonl",
         "status": "running",
         "rows_total": 100,
         "rows_processed": 37,

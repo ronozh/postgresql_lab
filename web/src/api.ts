@@ -6,7 +6,7 @@ export type JobStatus = "queued" | "running" | "succeeded" | "failed";
 export interface IngestJob {
   job_id: string;
   source: string;
-  file_path: string;
+  object_key: string; // where the file is in the vendor-file store
   status: JobStatus;
   rows_total: number | null; // null until the file has been parsed
   rows_processed: number;
@@ -18,11 +18,11 @@ export const isFinished = (status: JobStatus) =>
   status === "succeeded" || status === "failed";
 
 /** POST /ingest. Resolves to the new job's id; rejects with the API's detail. */
-export async function startIngest(filePath: string, source: string): Promise<string> {
+export async function startIngest(objectKey: string, source: string): Promise<string> {
   const response = await fetch("/ingest", {
     method: "POST",
     headers: { "Content-Type": "application/json" },
-    body: JSON.stringify({ file_path: filePath, source }),
+    body: JSON.stringify({ object_key: objectKey, source }),
   });
   const body = await response.json();
   if (!response.ok) {

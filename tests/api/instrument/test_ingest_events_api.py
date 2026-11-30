@@ -22,7 +22,7 @@ def job(status, rows_processed=0):
     return StoredIngestJob(
         job_id=JOB_ID,
         source="VENDOR_A",
-        file_path="/data/bonds.jsonl",
+        object_key="instruments/bonds.jsonl",
         status=status,
         rows_total=10,
         rows_processed=rows_processed,

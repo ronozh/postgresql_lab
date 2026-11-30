@@ -4,5 +4,5 @@
 pytest==9.2.*
 # Required by FastAPI's TestClient.
 httpx==0.29.*
-# Starts a throwaway postgres:16 container for integration tests.
-testcontainers[postgres]==4.15.*
+# Throwaway postgres:16 and MinIO containers for integration tests.
+testcontainers[postgres,minio]==4.15.*

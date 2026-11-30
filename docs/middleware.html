@@ -120,69 +120,58 @@ async def timing(request: Request, call_next):
 </table>
 <p><code>BaseHTTPMiddleware</code> is convenient but adds overhead per request and has known limitations: changes it makes to context variables after <code>call_next</code> don't propagate, and it wraps the response body in an extra stream. The Starlette docs recommend pure ASGI middleware for anything non-trivial.</p>
 
-<h2>A complete example: request id and timing</h2>
-<p>Not in this repo yet; it would live in <code>app/core/middleware.py</code> (cross-cutting, imports nothing from features) and be registered in <code>main.py</code>. Tested against the installed versions:</p>
-<pre><code>import logging
-import time
-import uuid
-from contextvars import ContextVar
-
-from starlette.types import ASGIApp, Message, Receive, Scope, Send
-
-log = logging.getLogger("app.request")
-
-# The current request's id, readable from any code running for that request.
+<h2 id="request-id">This project's middleware: a request id</h2>
+<p>With two workers, background jobs and long event streams, log lines from different requests interleave in <code>docker compose logs api</code>. <code>app/core/request_id.py</code> gives every request an id, puts it on the response as <code>X-Request-ID</code> and on every log line written while serving it, so one ingest can be followed from its POST to the end of its job.</p>
+<pre><code># app/core/request_id.py (abridged)
 request_id_var: ContextVar[str] = ContextVar("request_id", default="-")
+_VALID_ID = re.compile(r"[A-Za-z0-9._-]{1,64}")
+
+
+def _choose_id(headers: list[tuple[bytes, bytes]]) -&gt; str:
+    incoming = dict(headers).get(b"x-request-id", b"").decode("latin-1")
+    return incoming if _VALID_ID.fullmatch(incoming) else uuid.uuid4().hex
 
 
 class RequestIdMiddleware:
-    """Pure ASGI middleware: give every request an id, echo it in a header,
-    and log one line with method, path, status and duration."""
-
-    def __init__(self, app: ASGIApp) -&gt; None:
+    def __init__(self, app):
         self.app = app
 
-    async def __call__(self, scope: Scope, receive: Receive, send: Send) -&gt; None:
+    async def __call__(self, scope, receive, send):
         if scope["type"] != "http":                 # lifespan, websockets: pass through
             await self.app(scope, receive, send)
             return
 
-        headers = dict(scope["headers"])
-        request_id = headers.get(b"x-request-id", b"").decode() or uuid.uuid4().hex
-        token = request_id_var.set(request_id)
-        start = time.perf_counter()
-        status = 500                                 # if the app crashes before responding
+        request_id = _choose_id(scope["headers"])
 
-        async def send_wrapper(message: Message) -&gt; None:
-            nonlocal status
+        async def send_with_id(message):
             if message["type"] == "http.response.start":
-                status = message["status"]
-                message.setdefault("headers", [])
-                message["headers"].append((b"x-request-id", request_id.encode()))
+                headers = [*message.get("headers", []), (b"x-request-id", request_id.encode())]
+                message = {**message, "headers": headers}
             await send(message)
 
+        token = request_id_var.set(request_id)
         try:
-            await self.app(scope, receive, send_wrapper)
+            await self.app(scope, receive, send_with_id)
         finally:
-            ms = (time.perf_counter() - start) * 1000
-            log.info("%s %s -&gt; %s in %.1f ms", scope["method"], scope["path"], status, ms)
             request_id_var.reset(token)
 
 
 # app/main.py
 app.add_middleware(RequestIdMiddleware)</code></pre>
-<p>Line by line, the parts that matter:</p>
+<p>The parts that matter:</p>
 <ul>
+  <li><strong>Pure ASGI, not <code>@app.middleware("http")</code>.</strong> The decorator builds a <code>BaseHTTPMiddleware</code>, which re-wraps the response body in its own stream; that gets in the way of streaming responses, and this app has one (the job's Server-Sent Events). A pure ASGI class only wraps <code>send</code>, so events still go out one by one.</li>
   <li><strong><code>if scope["type"] != "http"</code></strong>: middleware also receives <code>lifespan</code> and <code>websocket</code> scopes. Always pass those through untouched.</li>
-  <li><strong>Headers are a list of byte pairs</strong>, lower-cased. Reuse a caller's <code>X-Request-Id</code> so one id follows a request across services; generate one otherwise.</li>
-  <li><strong><code>ContextVar</code></strong>: a variable with one value per request, even with many requests in flight. FastAPI copies the context into the worker thread, so a <code>def</code> endpoint (and anything it calls, including log calls) reads the right id with <code>request_id_var.get()</code>. The <a href="logging.html#request-id">Logging</a> page uses this to put the id on every log line.</li>
-  <li><strong>Wrapping <code>send</code></strong> is how ASGI middleware sees and edits the response: intercept <code>http.response.start</code> to read the status and add a header.</li>
-  <li><strong><code>try/finally</code></strong>: the log line is written even when the app raises (status stays 500).</li>
+  <li><strong>Reuse a well-formed incoming id, replace anything else.</strong> nginx sends its own <code>$request_id</code>, so nginx and the API log the same id. But the id ends up in log lines, so an arbitrary client string (spaces, newlines, 10 kB) must never be logged as is: that is log injection. <code>fullmatch</code> matters: a <code>$</code> anchor would still accept a trailing newline.</li>
+  <li><strong><code>ContextVar</code></strong>: one value per request, even with many in flight. FastAPI copies the context into the worker thread for <code>def</code> endpoints, and <code>BackgroundTasks</code> run inside the request (after the response is sent, before the middleware's <code>finally</code>), so the ingest job's log lines carry the POST's id too.</li>
+  <li><strong>Wrapping <code>send</code></strong> is how ASGI middleware edits the response: intercept <code>http.response.start</code> and add a header.</li>
+  <li><strong><code>reset(token)</code> in <code>finally</code></strong>: the variable is restored even when the app raises.</li>
 </ul>
-<pre><code>GET /ok  (X-Request-Id: abc123)  -&gt; 200 {"request_id": "abc123"}   header x-request-id: abc123
-GET /ok                          -&gt; 200 {"request_id": "0942f6bc…"}  header x-request-id: 0942f6bc…
-log: INFO app.request: GET /ok -&gt; 200 in 0.6 ms
-log: INFO app.request: GET /crash -&gt; 500 in 0.4 ms</code></pre>
+<pre><code>POST /ingest  (via nginx)              -&gt; 202   x-request-id: 7a51b9603124e7f4c40bac64b9fbcf6b
+GET  /x       X-Request-ID: abc.123     -&gt; 404   x-request-id: abc.123
+GET  /x       X-Request-ID: "a b"       -&gt; 404   x-request-id: 0942f6bc…   (replaced)</code></pre>
+<div class="warn"><strong>Known gap:</strong> an <em>unhandled</em> exception is turned into a 500 by Starlette's <code>ServerErrorMiddleware</code>, which sits outside every user middleware. That 500 response has no <code>X-Request-ID</code> header (see the table above). The traceback's log line still carries the id, because it is logged while the variable is set.</div>
+<p>The id reaches log lines through a log record factory, explained on <a href="logging.html#request-id">Logging</a>. Tests: <code>tests/api/test_request_id.py</code> (header, echo, replacement) and two API tests that the domain-error warning and a background task's log line carry the response's id.</p>
 
 <h2>Built-in middleware worth knowing</h2>
 <table>

@@ -19,6 +19,49 @@ services:
       timeout: 3s
       retries: 15
 
+  minio:
+    # Local S3: the app talks to it exactly as it would to AWS S3 (boto3,
+    # only the endpoint URL differs). Pinned: MinIO's community edition is in
+    # maintenance mode and no longer publishes images, so this tag must not
+    # drift. See docs/storage.html.
+    image: minio/minio:RELEASE.2025-04-22T22-12-26Z
+    command: server /data --console-address ":9001"
+    environment:
+      # Throwaway lab credentials (MinIO requires a password of 8+ chars).
+      # Never reuse these anywhere real.
+      MINIO_ROOT_USER: lab
+      MINIO_ROOT_PASSWORD: labsecret
+    ports:
+      - "9000:9000"   # S3 API
+      - "9001:9001"   # web console: http://localhost:9001 (lab / labsecret)
+    volumes:
+      - miniodata:/data
+    healthcheck:
+      test: ["CMD", "mc", "ready", "local"]
+      interval: 2s
+      timeout: 3s
+      retries: 15
+
+  minio-init:
+    # One-shot: create the bucket and upload the sample vendor files, then
+    # exit. Idempotent, so it is safe on every `docker compose up`.
+    image: minio/mc:RELEASE.2025-08-13T08-35-41Z
+    depends_on:
+      minio:
+        condition: service_healthy
+    volumes:
+      # Only this service sees ./data: the API reads files through S3.
+      - ./data:/seed:ro
+    entrypoint: ["/bin/sh", "-c"]
+    command:
+      - |
+        set -e
+        mc alias set local http://minio:9000 lab labsecret
+        mc mb --ignore-existing local/vendor-files
+        # One prefix per kind of file: bond reference files under
+        # instruments/, price files (later) under prices/. Never combined.
+        mc cp /seed/*.jsonl local/vendor-files/instruments/
+
   api:
     build: .
     environment:
@@ -36,12 +79,32 @@ services:
       # Demo: 0.1 s per row, so 100 rows take about 10 s and the progress
       # bar has something to show. Unset (0) in tests.
       INGEST_SIMULATED_DELAY_PER_ROW_SECONDS: "0.1"
+      # Connection pool per worker. Budget against Postgres's max_connections
+      # (100 by default), leaving headroom for psql, migrations and tests:
+      #   workers x (pool_size + max_overflow) + workers (one LISTEN each)
+      #   = 2 x (5 + 10) + 2 = 32 of 100.
+      # Raise WEB_CONCURRENCY or these, and redo the sum.
+      DB_POOL_SIZE: 5
+      DB_MAX_OVERFLOW: 10
+      DB_POOL_TIMEOUT: 30
+      DB_POOL_RECYCLE: 1800
+      # Vendor files come from S3 (here MinIO): the request names an object
+      # key, app/storage/s3.py reads it. For real AWS, drop S3_ENDPOINT_URL.
+      FILE_SOURCE: s3
+      S3_ENDPOINT_URL: http://minio:9000
+      S3_BUCKET: vendor-files
+      # boto3 reads these itself; they are MinIO's lab credentials above.
+      AWS_ACCESS_KEY_ID: lab
+      AWS_SECRET_ACCESS_KEY: labsecret
+      AWS_DEFAULT_REGION: us-east-1
     ports:
       - "8000:8000"
-    volumes:
-      # :ro, so the API can read the input files but can never change them.
-      - ./data:/data:ro
+    # No ./data mount: the API reads vendor files only through S3. If a path
+    # were still used anywhere, it would now fail instead of working by accident.
     depends_on:
+      minio-init:
+        # The bucket and sample files exist before the API takes requests.
+        condition: service_completed_successfully
       db:
         # Wait for the healthcheck above to pass, not just for the container
         # to start. Otherwise the Alembic migrations that scripts/entrypoint.sh
@@ -58,3 +121,4 @@ services:
 
 volumes:
   pgdata:
+  miniodata:

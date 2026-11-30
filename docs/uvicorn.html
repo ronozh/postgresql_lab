@@ -182,7 +182,7 @@ async def async_bad():
 <h3>Capacity: three numbers</h3>
 <ul>
   <li><strong>40</strong>: worker threads, so at most 40 <code>def</code> endpoints run at once per process. The 41st waits for a free thread.</li>
-  <li><strong>5 + 10</strong>: SQLAlchemy's default pool (<code>pool_size=5</code>, <code>max_overflow=10</code>). The 16th concurrent transaction waits up to <code>pool_timeout=30</code> seconds, then fails with <code>QueuePool limit of size 5 overflow 10 reached</code>.</li>
+  <li><strong>5 + 10</strong>: the pool per process (<code>DB_POOL_SIZE=5</code>, <code>DB_MAX_OVERFLOW=10</code>, SQLAlchemy's defaults; see <a href="sqlalchemy.html#pool">Connection pool</a>). The 16th concurrent transaction waits up to <code>pool_timeout=30</code> seconds, then fails with <code>QueuePool limit of size 5 overflow 10 reached</code>.</li>
   <li><strong>100</strong>: PostgreSQL's default <code>max_connections</code>, shared by every process and tool connected to it.</li>
 </ul>
 <p>So under heavy load the database pool is the first limit, by design: it protects Postgres. If you raise it, keep <em>processes × (pool_size + max_overflow)</em> below <code>max_connections</code>. Hold a connection only for the transaction (the service's <code>with</code> block), never across slow work like reading a file. The ingest service reads and parses the whole file <em>before</em> opening the transaction for exactly this reason.</p>

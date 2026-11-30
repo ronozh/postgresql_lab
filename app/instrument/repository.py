@@ -8,7 +8,18 @@ This is the only file to change when comparing insert strategies later
 
 from uuid import UUID
 
-from sqlalchemy import Connection, RowMapping, func, insert, select, update
+from sqlalchemy import (
+    ARRAY,
+    Connection,
+    RowMapping,
+    Text,
+    any_,
+    bindparam,
+    func,
+    insert,
+    select,
+    update,
+)
 
 from app.db.models import IngestJob, InstrumentSource
 
@@ -33,6 +44,18 @@ def insert_instruments(conn: Connection, rows: list[dict], source: str) -> int:
     return len(values)
 
 
+def existing_isins(conn: Connection, source: str, isins: list[str]) -> list[str]:
+    """Which of these ISINs are already stored for this source."""
+    # isin = ANY(:isins) sends the whole list as ONE array parameter. An
+    # IN (...) clause would send one parameter per ISIN, and Postgres allows
+    # at most 65,535 per statement: a large vendor file would break it.
+    query = select(InstrumentSource.isin).where(
+        InstrumentSource.source == source,
+        InstrumentSource.isin == any_(bindparam("isins", isins, type_=ARRAY(Text))),
+    )
+    return list(conn.execute(query).scalars())
+
+
 def get_instrument(conn: Connection, source: str, isin: str) -> RowMapping | None:
     """One stored row for (source, isin), or None if there is none."""
     query = select(
@@ -46,11 +69,11 @@ def get_instrument(conn: Connection, source: str, isin: str) -> RowMapping | Non
     return conn.execute(query).mappings().one_or_none()
 
 
-def insert_job(conn: Connection, file_path: str, source: str) -> UUID:
+def insert_job(conn: Connection, object_key: str, source: str) -> UUID:
     """A new job in status queued. Return its id."""
     stmt = (
         insert(IngestJob)
-        .values(file_path=file_path, source=source, status="queued")
+        .values(object_key=object_key, source=source, status="queued")
         .returning(IngestJob.id)
     )
     return conn.execute(stmt).scalar_one()
@@ -61,7 +84,7 @@ def get_job(conn: Connection, job_id: UUID) -> RowMapping | None:
     query = select(
         IngestJob.id.label("job_id"),
         IngestJob.source,
-        IngestJob.file_path,
+        IngestJob.object_key,
         IngestJob.status,
         IngestJob.rows_total,
         IngestJob.rows_processed,

@@ -154,6 +154,7 @@ exec uvicorn app.main:app --host 0.0.0.0 --port 8000 --timeout-graceful-shutdown
   <tr><td><code>LOG_LEVEL</code></td><td><code>INFO</code></td><td>Root log level. Format: <code>time level logger: message</code>, to stdout.</td></tr>
   <tr><td><code>SQL_ECHO</code></td><td><code>false</code></td><td><code>true</code> logs every SQL statement SQLAlchemy sends, through the same format.</td></tr>
   <tr><td><code>INGEST_SIMULATED_DELAY_PER_ROW_SECONDS</code></td><td><code>0</code></td><td>Demo only: an ingest job waits this long per row, so the progress bar has something to show. <code>0.1</code> in Compose (100 rows, about 10 s).</td></tr>
+  <tr><td><code>DB_POOL_SIZE</code>, <code>DB_MAX_OVERFLOW</code>, <code>DB_POOL_TIMEOUT</code>, <code>DB_POOL_RECYCLE</code></td><td>5, 10, 30, 1800</td><td>The connection pool per worker process. Set explicitly in Compose, next to the budget sum against <code>max_connections</code> (<a href="sqlalchemy.html#pool">Connection pool</a>). The effective values are logged once per worker: <code>Database pool: size=5 max_overflow=10 …</code>.</td></tr>
   <tr><td><code>WEB_CONCURRENCY</code></td><td>1</td><td>uvicorn's worker processes. <code>2</code> in Compose, so a job and its event stream can be in different processes.</td></tr>
 </table>
 

@@ -25,6 +25,7 @@ from app.instrument.schemas import (
     StoredInstrument,
 )
 from app.instrument.service import InstrumentService
+from app.storage.factory import get_file_source
 
 router = APIRouter(tags=["instrument"])
 
@@ -39,7 +40,9 @@ KEEPALIVE_SECONDS = 15
 # and run without a database.
 def get_instrument_service() -> InstrumentService:
     return InstrumentService(
-        get_engine(), get_settings().ingest_simulated_delay_per_row_seconds
+        get_engine(),
+        get_file_source(),
+        get_settings().ingest_simulated_delay_per_row_seconds,
     )
 
 
@@ -51,7 +54,7 @@ def ingest(
     service: Annotated[InstrumentService, Depends(get_instrument_service)],
 ) -> IngestAccepted:
     # 202 Accepted: the job is recorded, the work happens after the response.
-    accepted = service.create_job(req.file_path, req.source)
+    accepted = service.create_job(req.object_key, req.source)
     # BackgroundTasks runs it in this process once the response is sent. It
     # only dispatches: the service does the work and records every outcome.
     background_tasks.add_task(service.run_ingest_job, accepted.job_id)
