@@ -29,6 +29,13 @@ services:
       LOG_LEVEL: INFO
       # Set to "true" to log every SQL statement SQLAlchemy sends.
       SQL_ECHO: "false"
+      # uvicorn reads this as --workers. Two processes, so a job's POST and
+      # its live-status stream can land in different ones: Postgres
+      # LISTEN/NOTIFY carries the updates between them.
+      WEB_CONCURRENCY: 2
+      # Demo: 0.1 s per row, so 100 rows take about 10 s and the progress
+      # bar has something to show. Unset (0) in tests.
+      INGEST_SIMULATED_DELAY_PER_ROW_SECONDS: "0.1"
     ports:
       - "8000:8000"
     volumes:

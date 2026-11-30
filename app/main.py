@@ -6,24 +6,41 @@ DB and file calls don't freeze the server.
 """
 
 import logging
+from collections.abc import AsyncIterator
+from contextlib import asynccontextmanager
 from typing import Annotated
 
 from fastapi import Depends, FastAPI, HTTPException, Request
 from fastapi.responses import JSONResponse
 from sqlalchemy import Engine, text
 
+from app.core.config import get_settings
 from app.core.errors import Conflict, DomainError, InvalidInput, NotFound
 from app.core.logging import setup_logging
 from app.db.engine import get_engine
+from app.db.listener import Listener
+from app.instrument.repository import INGEST_JOB_CHANNEL
 from app.instrument.router import router as instrument_router
 
 # Also loads settings, so a missing DATABASE_URL stops the app at startup.
 setup_logging()
 log = logging.getLogger(__name__)
 
+
+@asynccontextmanager
+async def lifespan(app: FastAPI) -> AsyncIterator[None]:
+    # One LISTEN connection per worker process, shared by all its open
+    # streams. It connects in the background: start-up doesn't wait for it.
+    listener = Listener(get_settings().database_url, INGEST_JOB_CHANNEL)
+    await listener.start()
+    app.state.listener = listener
+    yield
+    await listener.stop()
+
+
 # No schema work here: Alembic owns the schema. scripts/entrypoint.sh runs
 # `alembic upgrade head` before uvicorn starts.
-app = FastAPI(title="postgresql_lab")
+app = FastAPI(title="postgresql_lab", lifespan=lifespan)
 app.include_router(instrument_router)
 
 # The one place that turns business errors into status codes. Order matters:

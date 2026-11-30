@@ -19,6 +19,7 @@ class FakeService:
         # Background runs are recorded apart from `calls`: they happen after
         # the response, and a test usually checks them separately.
         self.runs = []
+        self.job_states = []
 
     def _answer(self, *args):
         self.calls.append(args)
@@ -36,6 +37,10 @@ class FakeService:
         return self._answer(file_path, source)
 
     def get_job(self, job_id):
+        # job_states: successive answers, for a job that changes between reads.
+        if self.job_states:
+            self.calls.append((job_id,))
+            return self.job_states.pop(0)
         return self._answer(job_id)
 
     def run_ingest_job(self, job_id):
