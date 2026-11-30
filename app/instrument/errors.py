@@ -24,3 +24,9 @@ class InstrumentNotFound(NotFound):
         super().__init__(f"Instrument not found: source={source} isin={isin}")
         self.source = source
         self.isin = isin
+
+
+class IngestJobNotFound(NotFound):
+    def __init__(self, job_id):
+        super().__init__(f"Ingest job not found: job_id={job_id}")
+        self.job_id = job_id

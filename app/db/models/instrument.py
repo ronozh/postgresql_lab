@@ -4,10 +4,21 @@ The class defines the table. It is not used for ORM sessions: the repository
 runs Core-style statements against it (insert(InstrumentSource), ...).
 """
 
+import uuid
 from datetime import datetime
 from typing import Any
 
-from sqlalchemy import BigInteger, DateTime, Identity, Text, UniqueConstraint, func
+from sqlalchemy import (
+    BigInteger,
+    CheckConstraint,
+    DateTime,
+    Identity,
+    Integer,
+    Text,
+    UniqueConstraint,
+    Uuid,
+    func,
+)
 from sqlalchemy.dialects.postgresql import JSONB
 from sqlalchemy.orm import Mapped, mapped_column
 
@@ -41,5 +52,39 @@ class InstrumentSource(Base):
     # server_default: the timestamp comes from the database clock, not from
     # whichever container ran the insert.
     received_at: Mapped[datetime] = mapped_column(
+        DateTime(timezone=True), server_default=func.now()
+    )
+
+
+class IngestJob(Base):
+    """One requested ingest: the file, and how far loading it has got.
+
+    POST /ingest creates the row and returns at once; a background task does
+    the work and updates the row. The row, not any process's memory, is the
+    truth about a job, so every worker (and every browser) sees the same state.
+    """
+
+    __tablename__ = "ingest_job"
+    # The naming convention turns name="status" into ck_ingest_job_status.
+    __table_args__ = (
+        CheckConstraint(
+            "status IN ('queued', 'running', 'succeeded', 'failed')", name="status"
+        ),
+    )
+
+    # A UUID, not a sequence: job ids appear in URLs, where a counter would
+    # leak how many jobs exist and invite guessing other ids.
+    id: Mapped[uuid.UUID] = mapped_column(
+        Uuid, primary_key=True, server_default=func.gen_random_uuid()
+    )
+    source: Mapped[str] = mapped_column(Text)
+    file_path: Mapped[str] = mapped_column(Text)
+    status: Mapped[str] = mapped_column(Text)
+    # Unknown until the file has been parsed.
+    rows_total: Mapped[int | None] = mapped_column(Integer)
+    rows_processed: Mapped[int] = mapped_column(Integer, server_default="0")
+    # Client-facing message of a failed job; never raw database text.
+    error: Mapped[str | None] = mapped_column(Text)
+    created_at: Mapped[datetime] = mapped_column(
         DateTime(timezone=True), server_default=func.now()
     )

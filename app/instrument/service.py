@@ -11,18 +11,28 @@ another service can combine it with its own writes in one transaction.
 """
 
 import logging
+import time
+from pathlib import Path
+from uuid import UUID
 
 from sqlalchemy import Connection, Engine
 from sqlalchemy.exc import IntegrityError
 
+from app.core.errors import DomainError
 from app.instrument import repository
 from app.instrument.errors import (
     DuplicateInstrument,
+    IngestJobNotFound,
     InputFileNotFound,
     InstrumentNotFound,
 )
 from app.instrument.reader import read_jsonl
-from app.instrument.schemas import IngestResult, StoredInstrument
+from app.instrument.schemas import (
+    IngestAccepted,
+    IngestResult,
+    StoredIngestJob,
+    StoredInstrument,
+)
 
 log = logging.getLogger(__name__)
 
@@ -35,8 +45,10 @@ class InstrumentService:
     # The engine is passed in, not imported: the app passes the real one,
     # integration tests pass one pointing at a throwaway container. Only the
     # outer methods use it; the inner ones work on the caller's connection.
-    def __init__(self, engine: Engine):
+    def __init__(self, engine: Engine, delay_per_row: float = 0.0):
         self._engine = engine
+        # Simulated slowness for the demo (a setting); 0 in tests.
+        self._delay_per_row = delay_per_row
 
     def ingest_file(self, file_path: str, source: str) -> IngestResult:
         log.info("Ingest started: file=%s source=%s", file_path, source)
@@ -110,3 +122,76 @@ class InstrumentService:
         if row is None:
             raise InstrumentNotFound(source, isin)
         return StoredInstrument(**row)
+
+    def create_job(self, file_path: str, source: str) -> IngestAccepted:
+        """Record a queued ingest job. Raises InputFileNotFound, creating nothing."""
+        # Checked up front so a typo gets a 404 now, not a failed job later.
+        if not Path(file_path).is_file():
+            log.error("File not found: %s", file_path)
+            raise InputFileNotFound(file_path)
+        with self._engine.begin() as conn:
+            job_id = repository.insert_job(conn, file_path, source)
+        log.info("Ingest job queued: job_id=%s file=%s source=%s", job_id, file_path, source)
+        return IngestAccepted(job_id=job_id, status="queued")
+
+    def get_job(self, job_id: UUID) -> StoredIngestJob:
+        """Raises IngestJobNotFound if there is no such job."""
+        with self._engine.connect() as conn:
+            row = repository.get_job(conn, job_id)
+        if row is None:
+            raise IngestJobNotFound(job_id)
+        return StoredIngestJob(**row)
+
+    def run_ingest_job(self, job_id: UUID) -> None:
+        """Do the work of a queued job, recording status and progress.
+
+        Takes only the id and reads the rest from the row, so a queue consumer
+        could call it unchanged. Never raises: every outcome ends up in the
+        job row, because nobody is waiting on this call to hear about it.
+        """
+        try:
+            job = self.get_job(job_id)
+        except IngestJobNotFound:
+            log.error("Ingest job not found: job_id=%s", job_id)
+            return
+        try:
+            # Slow work (reading, the per-row processing) runs outside any
+            # transaction; each status change is its own short transaction,
+            # committed at once so other connections can see it.
+            parsed = read_jsonl(job.file_path)
+            self._update(job_id, status="running", rows_total=len(parsed.rows))
+            log.info("Ingest job running: job_id=%s rows=%d", job_id, len(parsed.rows))
+            for done in range(1, len(parsed.rows) + 1):
+                time.sleep(self._delay_per_row)
+                self._update(job_id, rows_processed=done)
+
+            # The data and the final status in ONE transaction: the rows
+            # exist if and only if the job says succeeded.
+            with self._engine.begin() as conn:
+                self.ingest_rows(conn, parsed.rows, job.source)
+                repository.update_job(conn, job_id, status="succeeded")
+            log.info("Ingest job succeeded: job_id=%s", job_id)
+        except FileNotFoundError:
+            # The file was there at create_job, and has gone since.
+            self._fail(job_id, str(InputFileNotFound(job.file_path)))
+        except DomainError as exc:
+            # Expected outcomes (a duplicate): the data transaction has rolled
+            # back; record why, in words a client may see.
+            self._fail(job_id, str(exc))
+        except Exception:
+            # A bug: keep the traceback in the log, and still never leave the
+            # job "running".
+            log.exception("Ingest job crashed: job_id=%s", job_id)
+            self._fail(job_id, "Unexpected error; see the server log")
+
+    def _update(self, job_id: UUID, **values) -> None:
+        with self._engine.begin() as conn:
+            repository.update_job(conn, job_id, **values)
+
+    def _fail(self, job_id: UUID, error: str) -> None:
+        # A separate transaction from the failed work, so it can commit.
+        log.warning("Ingest job failed: job_id=%s error=%s", job_id, error)
+        try:
+            self._update(job_id, status="failed", error=error)
+        except Exception:
+            log.exception("Could not mark ingest job failed: job_id=%s", job_id)

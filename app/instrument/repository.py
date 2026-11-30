@@ -6,9 +6,15 @@ This is the only file to change when comparing insert strategies later
 (plain bulk insert vs ON CONFLICT vs COPY).
 """
 
-from sqlalchemy import Connection, RowMapping, insert, select
+from uuid import UUID
 
-from app.db.models import InstrumentSource
+from sqlalchemy import Connection, RowMapping, func, insert, select, update
+
+from app.db.models import IngestJob, InstrumentSource
+
+# The Postgres NOTIFY channel for ingest job changes. The payload is only the
+# job id: listeners re-read the row, so the database stays the only truth.
+INGEST_JOB_CHANNEL = "ingest_job"
 
 
 def insert_instruments(conn: Connection, rows: list[dict], source: str) -> int:
@@ -38,3 +44,39 @@ def get_instrument(conn: Connection, source: str, isin: str) -> RowMapping | Non
     # one_or_none(): the unique constraint on (isin, source) guarantees at
     # most one row, and this would raise rather than hide it if that broke.
     return conn.execute(query).mappings().one_or_none()
+
+
+def insert_job(conn: Connection, file_path: str, source: str) -> UUID:
+    """A new job in status queued. Return its id."""
+    stmt = (
+        insert(IngestJob)
+        .values(file_path=file_path, source=source, status="queued")
+        .returning(IngestJob.id)
+    )
+    return conn.execute(stmt).scalar_one()
+
+
+def get_job(conn: Connection, job_id: UUID) -> RowMapping | None:
+    """One job, or None. The id comes back as job_id, the name the API uses."""
+    query = select(
+        IngestJob.id.label("job_id"),
+        IngestJob.source,
+        IngestJob.file_path,
+        IngestJob.status,
+        IngestJob.rows_total,
+        IngestJob.rows_processed,
+        IngestJob.error,
+        IngestJob.created_at,
+    ).where(IngestJob.id == job_id)
+    return conn.execute(query).mappings().one_or_none()
+
+
+def update_job(conn: Connection, job_id: UUID, **values) -> None:
+    """Change a job's columns and tell listeners, in the caller's transaction.
+
+    pg_notify runs in the same transaction as the UPDATE. Postgres delivers
+    a notification only when that transaction commits and drops it on
+    rollback, so a listener is never told about a state that isn't stored.
+    """
+    conn.execute(update(IngestJob).where(IngestJob.id == job_id).values(**values))
+    conn.execute(select(func.pg_notify(INGEST_JOB_CHANNEL, str(job_id))))

@@ -16,6 +16,9 @@ class FakeService:
         self.result = None
         self.error = None
         self.calls = []
+        # Background runs are recorded apart from `calls`: they happen after
+        # the response, and a test usually checks them separately.
+        self.runs = []
 
     def _answer(self, *args):
         self.calls.append(args)
@@ -28,6 +31,15 @@ class FakeService:
 
     def get_instrument(self, source, isin):
         return self._answer(source, isin)
+
+    def create_job(self, file_path, source):
+        return self._answer(file_path, source)
+
+    def get_job(self, job_id):
+        return self._answer(job_id)
+
+    def run_ingest_job(self, job_id):
+        self.runs.append(job_id)
 
 
 @pytest.fixture
