@@ -32,6 +32,7 @@
       <li><a href="walkthrough.html">Code walkthrough</a></li>
       <li><a href="request-lifecycle.html">Request lifecycle</a></li>
       <li><a href="data-model.html">Data model</a></li>
+      <li><a href="storage.html">File storage (S3)</a></li>
       <li><a href="api.html">API reference</a></li>
       <li class="part">Building</li>
       <li><a href="layers.html">Writing each layer</a></li>
@@ -116,6 +117,9 @@
   <figcaption>The API container waits for a healthy database, migrates, and only then starts uvicorn. A failed migration stops the container before any request can reach a half-migrated schema.</figcaption>
 </figure>
 
+<h2>0. MinIO and the sample files</h2>
+<p>Alongside the database, Compose starts <code>minio</code> (local S3, console on <a href="http://localhost:9001">:9001</a>), waits for its healthcheck (<code>mc ready local</code>), then runs the one-shot <code>minio-init</code>: it creates the bucket <code>vendor-files</code> if needed and uploads <code>./data/*.jsonl</code> under <code>instruments/</code>, then exits 0. The <code>api</code> waits for that (<code>condition: service_completed_successfully</code>), so the bucket and files exist before the first request. See <a href="storage.html">File storage</a>.</p>
+
 <h2>1. The database becomes healthy</h2>
 <p>Compose starts <code>db</code> first. Its healthcheck runs <code>pg_isready -h 127.0.0.1 -U lab -d lab</code> every 2 seconds, up to 15 times. The <code>-h 127.0.0.1</code> forces a TCP check: on first boot the image runs a temporary server on the Unix socket only, for init scripts, and a socket check could say "ready" during that window.</p>
 <p>The <code>api</code> service has <code>depends_on: db: condition: service_healthy</code>, so it doesn't start until the check passes. Otherwise the migrations could race Postgres's startup.</p>
@@ -153,6 +157,8 @@ exec uvicorn app.main:app --host 0.0.0.0 --port 8000 --timeout-graceful-shutdown
   <tr><td><code>DATABASE_URL</code></td><td>required</td><td>Used by the app and by Alembic (<code>env.py</code>), so both always target the same database. In Compose: <code>postgresql+psycopg://lab:lab@db:5432/lab</code>.</td></tr>
   <tr><td><code>LOG_LEVEL</code></td><td><code>INFO</code></td><td>Root log level. Format: <code>time level logger: message</code>, to stdout.</td></tr>
   <tr><td><code>SQL_ECHO</code></td><td><code>false</code></td><td><code>true</code> logs every SQL statement SQLAlchemy sends, through the same format.</td></tr>
+  <tr><td><code>FILE_SOURCE</code>, <code>S3_ENDPOINT_URL</code>, <code>S3_BUCKET</code>, <code>LOCAL_FILE_ROOT</code></td><td><code>local</code>, none, <code>vendor-files</code>, <code>/data</code></td><td>Where vendor files are read from (<a href="storage.html">File storage</a>). Compose: <code>s3</code> at <code>http://minio:9000</code>, bucket <code>vendor-files</code>. No endpoint URL means real AWS S3.</td></tr>
+  <tr><td><code>AWS_ACCESS_KEY_ID</code>, <code>AWS_SECRET_ACCESS_KEY</code>, <code>AWS_DEFAULT_REGION</code></td><td>none</td><td>Read by boto3 itself, not by Settings. In Compose: MinIO's throwaway lab credentials.</td></tr>
   <tr><td><code>INGEST_SIMULATED_DELAY_PER_ROW_SECONDS</code></td><td><code>0</code></td><td>Demo only: an ingest job waits this long per row, so the progress bar has something to show. <code>0.1</code> in Compose (100 rows, about 10 s).</td></tr>
   <tr><td><code>DB_POOL_SIZE</code>, <code>DB_MAX_OVERFLOW</code>, <code>DB_POOL_TIMEOUT</code>, <code>DB_POOL_RECYCLE</code></td><td>5, 10, 30, 1800</td><td>The connection pool per worker process. Set explicitly in Compose, next to the budget sum against <code>max_connections</code> (<a href="sqlalchemy.html#pool">Connection pool</a>). The effective values are logged once per worker: <code>Database pool: size=5 max_overflow=10 …</code>.</td></tr>
   <tr><td><code>WEB_CONCURRENCY</code></td><td>1</td><td>uvicorn's worker processes. <code>2</code> in Compose, so a job and its event stream can be in different processes.</td></tr>

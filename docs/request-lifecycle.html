@@ -32,6 +32,7 @@
       <li><a href="walkthrough.html">Code walkthrough</a></li>
       <li><a href="request-lifecycle.html" class="current" aria-current="page">Request lifecycle</a></li>
       <li><a href="data-model.html">Data model</a></li>
+      <li><a href="storage.html">File storage (S3)</a></li>
       <li><a href="api.html">API reference</a></li>
       <li class="part">Building</li>
       <li><a href="layers.html">Writing each layer</a></li>
@@ -130,14 +131,14 @@
 <ol>
   <li><strong>Routing and validation.</strong> FastAPI matches <code>POST /ingest</code> to <code>router.ingest</code> and parses the body into <code>IngestRequest</code>. A missing or wrong-typed field returns <strong>422</strong> before any of our code runs.</li>
   <li><strong>Dependencies.</strong> FastAPI calls <code>get_instrument_service()</code> (the service, with the engine and the demo delay from settings) and creates a <code>BackgroundTasks</code> object for this request.</li>
-  <li><strong>Create the job.</strong> <code>service.create_job()</code> checks that the file exists (if not: <code>InputFileNotFound</code>, <strong>404</strong>, and no job), then inserts an <code>ingest_job</code> row with status <code>queued</code> and commits.</li>
+  <li><strong>Create the job.</strong> <code>service.create_job()</code> asks the file source whether the object key exists (if not: <code>InputObjectNotFound</code>, <strong>422</strong>, and no job; <a href="storage.html">File storage</a>), then inserts an <code>ingest_job</code> row with status <code>queued</code> and commits.</li>
   <li><strong>Answer 202.</strong> The router schedules <code>service.run_ingest_job(job_id)</code> as a background task and returns <strong>202 Accepted</strong> with <code>{job_id, status}</code> and a <code>Location</code> header pointing at <code>/ingest/jobs/{job_id}</code>. The request is done in milliseconds.</li>
 </ol>
 
 <h2>2. The job: work in the background, record every step</h2>
 <p>After the response is sent, the same worker runs <code>run_ingest_job</code> in its thread pool. It takes only the job id and reads everything else from the row, so a queue consumer could call it unchanged.</p>
 <ol>
-  <li><strong>Read the file</strong> outside any transaction (slow work never holds a connection), and reject a file that repeats an ISIN, before any database work (<a href="#duplicates">the duplicate policy</a>).</li>
+  <li><strong>Read the file</strong>: stream the object's lines from the file source (S3 in Compose) and parse them, outside any transaction (slow work never holds a connection), and reject a file that repeats an ISIN, before any database work (<a href="#duplicates">the duplicate policy</a>).</li>
   <li><strong>Running.</strong> One short transaction sets <code>status = 'running'</code> and <code>rows_total</code>.</li>
   <li><strong>Progress.</strong> For each row: the demo delay (<code>INGEST_SIMULATED_DELAY_PER_ROW_SECONDS</code>, 0.1 s in Compose), then a short transaction that sets <code>rows_processed</code>. Each is committed at once, so other connections can see it.</li>
   <li><strong>Data and final status in one transaction.</strong> <code>ingest_rows(conn, …)</code> checks for ISINs already stored, then inserts all rows (inside a savepoint) and <code>status = 'succeeded'</code> is set on the same connection. The rows exist if and only if the job says succeeded.</li>
@@ -182,8 +183,8 @@ Instrument already exists for this source: source=VENDOR_A isin=AU0000ACGB01, AU
 <table>
   <tr><th>Outcome</th><th>Raised by</th><th>Meaning</th></tr>
   <tr><td><span class="green">202</span></td><td>router, after <code>create_job</code></td><td>Job recorded as <code>queued</code>; the work starts after the response.</td></tr>
-  <tr><td>404</td><td><code>InputFileNotFound</code> (service, a <code>NotFound</code>) → handler</td><td>No file at <code>file_path</code> inside the container. No job is created.</td></tr>
-  <tr><td>422</td><td>FastAPI validation</td><td>Body missing a field or of the wrong type. Service not called.</td></tr>
+  <tr><td>422</td><td><code>InputObjectNotFound</code> (service, an <code>InvalidInput</code>) → handler</td><td>No object under <code>object_key</code> in the bucket. No job is created.</td></tr>
+  <tr><td>422</td><td>FastAPI validation</td><td>Body missing a field, of the wrong type, or a malformed key. Service not called.</td></tr>
   <tr><td>job <span class="green">succeeded</span></td><td><code>run_ingest_job</code></td><td>All valid rows committed, in the same transaction as the status.</td></tr>
   <tr><td>job <span class="red">failed</span></td><td><code>run_ingest_job</code></td><td>Nothing inserted; <code>error</code> says why: a repeated ISIN with its line numbers, or the ISINs already stored for the source (<a href="#duplicates">the duplicate policy</a>).</td></tr>
   <tr><td>404 on <code>/ingest/jobs/{id}</code> and <code>…/events</code></td><td><code>IngestJobNotFound</code> → handler</td><td>No such job.</td></tr>

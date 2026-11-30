@@ -1,0 +1,162 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>File storage (S3) · postgresql_lab</title>
+  <link rel="stylesheet" href="assets/style.css">
+</head>
+<body>
+  <header class="top">
+    <a class="brand" href="index.html">postgresql_lab</a>
+    <span class="tag">project documentation · opens offline</span>
+  </header>
+  <div class="layout">
+    <nav class="side" aria-label="Pages">
+      <ol>
+      <li class="part">Start here</li>
+      <li><a href="index.html">Overview and course map</a></li>
+      <li><a href="big-picture.html">The big picture</a></li>
+      <li class="part">Foundations</li>
+      <li><a href="python.html">Python you will meet</a></li>
+      <li><a href="uvicorn.html">uvicorn and ASGI</a></li>
+      <li><a href="fastapi.html">FastAPI</a></li>
+      <li><a href="pydantic.html">Pydantic</a></li>
+      <li><a href="dependency-injection.html">Dependency injection</a></li>
+      <li><a href="middleware.html">Middleware</a></li>
+      <li><a href="logging.html">Logging</a></li>
+      <li><a href="sqlalchemy.html">SQLAlchemy and models</a></li>
+      <li class="part">This codebase</li>
+      <li><a href="structure.html">Code structure</a></li>
+      <li><a href="bootstrap.html">Bootstrap and entry point</a></li>
+      <li><a href="walkthrough.html">Code walkthrough</a></li>
+      <li><a href="request-lifecycle.html">Request lifecycle</a></li>
+      <li><a href="data-model.html">Data model</a></li>
+      <li><a href="storage.html" class="current" aria-current="page">File storage (S3)</a></li>
+      <li><a href="api.html">API reference</a></li>
+      <li class="part">Building</li>
+      <li><a href="layers.html">Writing each layer</a></li>
+      <li><a href="recipes.html">Recipes</a></li>
+      <li><a href="tutorial.html">Tutorial: a new feature</a></li>
+      <li><a href="migrations.html">Migrations</a></li>
+      <li><a href="testing.html">Testing</a></li>
+      <li><a href="tdd.html">TDD workflow</a></li>
+      <li class="part">Reference</li>
+      <li><a href="glossary.html">Glossary</a></li>
+      </ol>
+    </nav>
+    <main>
+<h1>File storage: object keys and S3</h1>
+<p class="lead">Vendor instrument files arrive in an S3 bucket, not on the API's disk. A request names an <strong>object key</strong>; a small <code>FileSource</code> turns that key into lines; the service only ever sees parsed rows. Locally, MinIO plays S3, so Docker Compose runs the real S3 code path without an AWS account.</p>
+<p class="background"><strong>Background:</strong> <a href="layers.html#transactions">Who owns the transaction</a> (why reading happens before the transaction); <a href="dependency-injection.html">Dependency injection</a> (how the service gets its source); <a href="testing.html">Testing</a> (the containers).</p>
+
+<figure class="diagram">
+  <div class="canvas">
+    <svg viewBox="0 0 740 300" role="img" aria-label="POST /ingest carries an object key. The service asks its FileSource whether the key exists and later opens its lines. In Compose the FileSource is S3FileSource, which uses a boto3 client with path-style addressing to read from MinIO's vendor-files bucket; in tests and without MinIO it can be LocalFileSource, which reads a folder and refuses keys outside it. The minio-init service uploads ./data to the bucket under instruments/ at start-up.">
+      <defs>
+        <marker id="st2-arrow" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="7" markerHeight="7" orient="auto-start-reverse"><path d="M0,0 L10,5 L0,10 z" class="d-head"/></marker>
+      </defs>
+      <rect class="d-box" x="10" y="20" width="170" height="52" rx="6"/>
+      <text class="d-t d-mono d-b" x="95" y="41" text-anchor="middle">POST /ingest</text>
+      <text class="d-m d-mono" x="95" y="59" text-anchor="middle">{"object_key": …}</text>
+
+      <rect class="d-accent" x="230" y="20" width="180" height="52" rx="6"/>
+      <text class="d-t d-b" x="320" y="41" text-anchor="middle">InstrumentService</text>
+      <text class="d-m" x="320" y="59" text-anchor="middle">sees keys and rows only</text>
+
+      <rect class="d-box" x="460" y="20" width="270" height="52" rx="6"/>
+      <text class="d-t d-mono d-b" x="595" y="41" text-anchor="middle">FileSource (protocol)</text>
+      <text class="d-m d-mono" x="595" y="59" text-anchor="middle">exists(key) · open_lines(key)</text>
+
+      <rect class="d-box" x="400" y="120" width="160" height="52" rx="6"/>
+      <text class="d-t d-mono d-b" x="480" y="141" text-anchor="middle">S3FileSource</text>
+      <text class="d-m" x="480" y="159" text-anchor="middle">boto3 · path-style</text>
+      <rect class="d-box" x="580" y="120" width="150" height="52" rx="6"/>
+      <text class="d-t d-mono d-b" x="655" y="141" text-anchor="middle">LocalFileSource</text>
+      <text class="d-m" x="655" y="159" text-anchor="middle">a folder; tests</text>
+
+      <rect class="d-box" x="380" y="220" width="210" height="56" rx="6"/>
+      <text class="d-t d-b" x="485" y="241" text-anchor="middle">MinIO (S3)</text>
+      <text class="d-m d-mono" x="485" y="259" text-anchor="middle">vendor-files/instruments/</text>
+      <rect class="d-box d-dash" x="190" y="220" width="160" height="56" rx="6"/>
+      <text class="d-t d-mono d-b" x="270" y="241" text-anchor="middle">minio-init</text>
+      <text class="d-m" x="270" y="259" text-anchor="middle">uploads ./data at start</text>
+
+      <line class="d-edge" x1="180" y1="46" x2="228" y2="46" marker-end="url(#st2-arrow)"/>
+      <line class="d-edge" x1="410" y1="46" x2="458" y2="46" marker-end="url(#st2-arrow)"/>
+      <text class="d-l" x="434" y="39" text-anchor="middle">key</text>
+      <line class="d-edge d-dash" x1="540" y1="72" x2="500" y2="118" marker-end="url(#st2-arrow)"/>
+      <line class="d-edge d-dash" x1="640" y1="72" x2="650" y2="118" marker-end="url(#st2-arrow)"/>
+      <text class="d-l" x="600" y="98" text-anchor="middle">FILE_SOURCE</text>
+      <line class="d-edge" x1="480" y1="172" x2="480" y2="218" marker-end="url(#st2-arrow)"/>
+      <text class="d-l" x="488" y="200">HEAD / GET (streamed)</text>
+      <line class="d-edge" x1="350" y1="248" x2="378" y2="248" marker-end="url(#st2-arrow)"/>
+      <text class="d-l" x="364" y="238" text-anchor="middle">put</text>
+      <text class="d-m" x="320" y="105" text-anchor="middle">lines → read_jsonl → rows</text>
+      <line class="d-edge" x1="460" y1="60" x2="412" y2="60" marker-end="url(#st2-arrow)"/>
+    </svg>
+  </div>
+  <figcaption>The service depends on the protocol, not on S3. Which implementation it gets is configuration (<code>FILE_SOURCE</code>); both pass the same contract tests.</figcaption>
+</figure>
+
+<h2>Why object keys, not paths</h2>
+<ul>
+  <li><strong>In production the files are in S3.</strong> A server path only worked because Compose mounted <code>./data</code> into the API container. With several containers, or none sharing a disk, there is no path to give.</li>
+  <li><strong>A path lets the client choose any file the API can read.</strong> A key is a name inside one store, validated in the request schema (non-empty, at most 512 characters, relative, no <code>..</code> segment), so a bad key is a 422 before our code runs.</li>
+  <li><strong>The API has no <code>./data</code> mount any more.</strong> If any code still used a path, it would fail rather than work by accident. Only the one-shot <code>minio-init</code> service sees <code>./data</code>, to upload it.</li>
+  <li><strong>A missing object is a 422</strong> (<code>InputObjectNotFound</code>, an <code>InvalidInput</code>): the URL exists; the body refers to missing data. That ends the old 404 exception.</li>
+</ul>
+
+<h2>Key layout: one bucket, one prefix per kind of file</h2>
+<pre><code>vendor-files/
+  instruments/bonds.jsonl          bond reference files
+  instruments/bonds_100.jsonl
+  prices/...                       price files, later: always separate files</code></pre>
+<p>Price files and bond reference files are always separate files, so each kind gets its own prefix. Nothing parses the prefix yet; it is a convention that keeps a bucket listing readable and lets permissions or lifecycle rules be set per kind later.</p>
+
+<h2>The FileSource seam</h2>
+<pre><code>class FileSource(Protocol):
+    def exists(self, key: str) -&gt; bool: ...
+    def open_lines(self, key: str) -&gt; AbstractContextManager[Iterator[str]]: ...</code></pre>
+<ul>
+  <li><strong>Two methods are enough</strong>: <code>create_job</code> asks <code>exists</code> (so a typo is a 422 at once, not a failed job later); the job and <code>ingest_file</code> open the lines.</li>
+  <li><strong>Both raise <code>FileNotFoundError</code> for a missing object</strong>, whatever the backend, so the service handles "missing" one way.</li>
+  <li><strong>Lines, streamed</strong>: <code>read_jsonl(lines)</code> parses an iterable of strings and opens nothing, so parsing doesn't care where the file lives and is tested with a plain list. Memory stays flat for any file size.</li>
+  <li><strong>Read before the transaction</strong>: reading from a network store can be slow, so the service streams and parses the object before it opens a database transaction, as before.</li>
+  <li><strong>Picked by a registry</strong>: <code>get_file_source()</code> looks up <code>FILE_SOURCE</code> in a small dict of factories (the project's rule against if/else chains), cached once per process like the engine. The router passes it to the service.</li>
+</ul>
+
+<h2>S3FileSource: plain boto3, path-style</h2>
+<ul>
+  <li><strong>boto3, not the MinIO SDK.</strong> boto3 speaks S3 to any endpoint; moving from MinIO to AWS is removing <code>S3_ENDPOINT_URL</code>, not changing code.</li>
+  <li><strong>Path-style addressing</strong> (<code>http://minio:9000/vendor-files/key</code>): AWS also accepts virtual-host style (<code>http://vendor-files.host/key</code>), which needs DNS per bucket that a local MinIO doesn't have. Set with <code>botocore.config.Config(s3={"addressing_style": "path"})</code>.</li>
+  <li><strong>A client, not a resource</strong>: boto3 clients are thread-safe and can be shared by every worker thread in a process; resources are not.</li>
+  <li><strong><code>exists</code> = <code>HEAD</code>, <code>open_lines</code> = <code>GET</code> + <code>Body.iter_lines()</code></strong>, decoded as UTF-8 per line and never read whole. <code>NoSuchKey</code> or a 404 becomes <code>FileNotFoundError</code>; any other error (credentials, network) propagates as a bug.</li>
+  <li><strong>No secrets in Settings</strong>: boto3 reads <code>AWS_ACCESS_KEY_ID</code>, <code>AWS_SECRET_ACCESS_KEY</code> and <code>AWS_DEFAULT_REGION</code> itself. In AWS those come from the task's role instead.</li>
+</ul>
+
+<h2>One contract, tested against both backends</h2>
+<p><code>tests/integration/storage/test_file_source_contract.py</code> runs the same tests against <code>LocalFileSource</code> and <code>S3FileSource</code> (on a MinIO container started by testcontainers, with the same image as Compose): <code>exists</code> true and false, <code>open_lines</code> yields the file's lines as strings, a missing key raises <code>FileNotFoundError</code>. So the service provably can't tell them apart, and the fast local source is a fair stand-in in the service's own tests (which read keys like <code>instrument/valid.jsonl</code> from <code>tests/fixtures/</code>). One end-to-end test runs an ingest job against MinIO. Local-only rules (keys escaping the root are refused) are unit tests.</p>
+
+<h2>Running it</h2>
+<pre><code>docker compose up --build -d
+# minio-init creates the bucket and uploads ./data/*.jsonl to vendor-files/instruments/
+open http://localhost:9001                     # MinIO console, lab / labsecret
+
+# upload another vendor file, then ingest it
+docker compose run --rm --entrypoint sh -v "$PWD/data:/seed:ro" minio-init -c \
+  'mc alias set local http://minio:9000 lab labsecret &amp;&amp; mc cp /seed/my_file.jsonl local/vendor-files/instruments/'
+curl -s -X POST localhost:8000/ingest -H 'Content-Type: application/json' \
+  -d '{"object_key": "instruments/my_file.jsonl", "source": "VENDOR_A"}'</code></pre>
+<p>Without MinIO (for example running uvicorn on the host): <code>FILE_SOURCE=local LOCAL_FILE_ROOT=./data-root</code>, with files under <code>./data-root/instruments/</code>.</p>
+
+<div class="warn"><strong>MinIO's community edition is in maintenance mode</strong> and no longer publishes images. The pinned tags (<code>minio/minio:RELEASE.2025-04-22T22-12-26Z</code>, <code>minio/mc:RELEASE.2025-08-13T08-35-41Z</code>) can't be pulled from Docker Hub or quay.io any more: they work only where they are already in the Docker cache. That is acceptable for a local simulator only because the code is plain boto3: swapping MinIO for a maintained fork (<code>pgsty/minio</code>, <code>soldevelo/minio</code>) or another S3-compatible server changes <code>docker-compose.yml</code> and the image name in <code>tests/integration/conftest.py</code>, not the app.</div>
+
+      <footer class="pager">
+        <a href="data-model.html">← Data model</a>
+        <a href="api.html">API reference →</a>
+      </footer>
+    </main>
+  </div>
+</body>
+</html>

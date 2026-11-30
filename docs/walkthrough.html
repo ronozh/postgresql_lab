@@ -32,6 +32,7 @@
       <li><a href="walkthrough.html" class="current" aria-current="page">Code walkthrough</a></li>
       <li><a href="request-lifecycle.html">Request lifecycle</a></li>
       <li><a href="data-model.html">Data model</a></li>
+      <li><a href="storage.html">File storage (S3)</a></li>
       <li><a href="api.html">API reference</a></li>
       <li class="part">Building</li>
       <li><a href="layers.html">Writing each layer</a></li>
@@ -59,6 +60,7 @@
 <ol>
   <li><a href="#config">app/core/config.py</a>, <a href="#logging">app/core/logging.py</a>, <a href="#core-errors">app/core/errors.py</a> and <a href="#sse">app/core/sse.py</a>, <a href="#request-id">app/core/request_id.py</a>: settings, logs, error kinds, the event-stream format, the request id</li>
   <li><a href="#base">app/db/base.py</a>, <a href="#models">app/db/models/</a>, <a href="#engine">app/db/engine.py</a>, <a href="#listener">app/db/listener.py</a>: the database layer</li>
+  <li><a href="#storage">app/storage/</a>: where vendor files come from (S3 or a folder)</li>
   <li><a href="#schemas">schemas.py</a>, <a href="#errors">errors.py</a>, <a href="#reader">reader.py</a>, <a href="#repository">repository.py</a>, <a href="#service">service.py</a>, <a href="#router">router.py</a>: the instrument feature</li>
   <li><a href="#main">app/main.py</a> and <a href="#entrypoint">scripts/entrypoint.sh</a>: start-up</li>
   <li><a href="#web">web/</a>: the React page and nginx</li>
@@ -71,48 +73,63 @@
 <pre class="listing"><code><span class="ln"> 1</span>  &quot;&quot;&quot;Settings from environment variables, loaded once.&quot;&quot;&quot;
 <span class="ln"> 2</span>
 <span class="ln"> 3</span>  from functools import lru_cache
-<span class="ln"> 4</span>
-<span class="ln"> 5</span>  from pydantic import Field
-<span class="ln"> 6</span>  from pydantic_settings import BaseSettings
-<span class="ln"> 7</span>
+<span class="ln"> 4</span>  from typing import Literal
+<span class="ln"> 5</span>
+<span class="ln"> 6</span>  from pydantic import Field
+<span class="ln"> 7</span>  from pydantic_settings import BaseSettings
 <span class="ln"> 8</span>
-<span class="ln"> 9</span>  class Settings(BaseSettings):
-<span class="ln">10</span>      # Env var names are matched case-insensitively: DATABASE_URL -&gt; database_url.
-<span class="ln">11</span>      # No default for database_url, so a missing value is a validation error at
-<span class="ln">12</span>      # startup, not a confusing connection error on the first request.
-<span class="ln">13</span>      database_url: str
-<span class="ln">14</span>      log_level: str = &quot;INFO&quot;
-<span class="ln">15</span>      # pydantic parses &quot;true&quot;/&quot;false&quot;/&quot;1&quot;/&quot;0&quot; for us.
-<span class="ln">16</span>      sql_echo: bool = False
-<span class="ln">17</span>      # Demo only: wait this long per row while an ingest job processes it, so
-<span class="ln">18</span>      # the progress bar has something to show. 0 (the default) in tests.
-<span class="ln">19</span>      ingest_simulated_delay_per_row_seconds: float = 0.0
-<span class="ln">20</span>
-<span class="ln">21</span>      # Connection pool, per worker process. Defaults are SQLAlchemy&#x27;s own,
-<span class="ln">22</span>      # made visible so they can be tuned with env vars instead of code.
-<span class="ln">23</span>      # Connections kept open in the pool.
-<span class="ln">24</span>      db_pool_size: int = Field(default=5, ge=1)
-<span class="ln">25</span>      # Extra connections allowed under load, closed again when returned.
-<span class="ln">26</span>      db_max_overflow: int = Field(default=10, ge=0)
-<span class="ln">27</span>      # Seconds a request waits for a free connection before failing.
-<span class="ln">28</span>      db_pool_timeout: float = Field(default=30, gt=0)
-<span class="ln">29</span>      # Seconds after which a pooled connection is replaced, so none outlives
-<span class="ln">30</span>      # a server or proxy idle timeout. -1 means never.
-<span class="ln">31</span>      db_pool_recycle: int = Field(default=1800, ge=-1)
-<span class="ln">32</span>
+<span class="ln"> 9</span>
+<span class="ln">10</span>  class Settings(BaseSettings):
+<span class="ln">11</span>      # Env var names are matched case-insensitively: DATABASE_URL -&gt; database_url.
+<span class="ln">12</span>      # No default for database_url, so a missing value is a validation error at
+<span class="ln">13</span>      # startup, not a confusing connection error on the first request.
+<span class="ln">14</span>      database_url: str
+<span class="ln">15</span>      log_level: str = &quot;INFO&quot;
+<span class="ln">16</span>      # pydantic parses &quot;true&quot;/&quot;false&quot;/&quot;1&quot;/&quot;0&quot; for us.
+<span class="ln">17</span>      sql_echo: bool = False
+<span class="ln">18</span>      # Demo only: wait this long per row while an ingest job processes it, so
+<span class="ln">19</span>      # the progress bar has something to show. 0 (the default) in tests.
+<span class="ln">20</span>      ingest_simulated_delay_per_row_seconds: float = 0.0
+<span class="ln">21</span>
+<span class="ln">22</span>      # Connection pool, per worker process. Defaults are SQLAlchemy&#x27;s own,
+<span class="ln">23</span>      # made visible so they can be tuned with env vars instead of code.
+<span class="ln">24</span>      # Connections kept open in the pool.
+<span class="ln">25</span>      db_pool_size: int = Field(default=5, ge=1)
+<span class="ln">26</span>      # Extra connections allowed under load, closed again when returned.
+<span class="ln">27</span>      db_max_overflow: int = Field(default=10, ge=0)
+<span class="ln">28</span>      # Seconds a request waits for a free connection before failing.
+<span class="ln">29</span>      db_pool_timeout: float = Field(default=30, gt=0)
+<span class="ln">30</span>      # Seconds after which a pooled connection is replaced, so none outlives
+<span class="ln">31</span>      # a server or proxy idle timeout. -1 means never.
+<span class="ln">32</span>      db_pool_recycle: int = Field(default=1800, ge=-1)
 <span class="ln">33</span>
-<span class="ln">34</span>  # Cached: the environment is read once per process, and every caller gets the
-<span class="ln">35</span>  # same object. Tests can call get_settings.cache_clear() after changing env vars.
-<span class="ln">36</span>  @lru_cache
-<span class="ln">37</span>  def get_settings() -&gt; Settings:
-<span class="ln">38</span>      return Settings()</code></pre>
+<span class="ln">34</span>      # Where vendor files are read from (app/storage/). &quot;s3&quot; in Compose (MinIO)
+<span class="ln">35</span>      # and in production; &quot;local&quot; (a folder) for running without MinIO.
+<span class="ln">36</span>      file_source: Literal[&quot;local&quot;, &quot;s3&quot;] = &quot;local&quot;
+<span class="ln">37</span>      # The folder object keys are resolved under when file_source is &quot;local&quot;.
+<span class="ln">38</span>      local_file_root: str = &quot;/data&quot;
+<span class="ln">39</span>      # The bucket vendor files land in; keys are prefixed by kind of file
+<span class="ln">40</span>      # (instruments/..., later prices/...).
+<span class="ln">41</span>      s3_bucket: str = &quot;vendor-files&quot;
+<span class="ln">42</span>      # None means real AWS S3. Compose points it at MinIO. Credentials and
+<span class="ln">43</span>      # region are not settings: boto3 reads AWS_ACCESS_KEY_ID,
+<span class="ln">44</span>      # AWS_SECRET_ACCESS_KEY and AWS_DEFAULT_REGION itself.
+<span class="ln">45</span>      s3_endpoint_url: str | None = None
+<span class="ln">46</span>
+<span class="ln">47</span>
+<span class="ln">48</span>  # Cached: the environment is read once per process, and every caller gets the
+<span class="ln">49</span>  # same object. Tests can call get_settings.cache_clear() after changing env vars.
+<span class="ln">50</span>  @lru_cache
+<span class="ln">51</span>  def get_settings() -&gt; Settings:
+<span class="ln">52</span>      return Settings()</code></pre>
 <ol class="lines">
   <li><span class="ln">L9</span> <code>Settings(BaseSettings)</code>: a Pydantic model whose fields are filled from environment variables. Same validation as request bodies (<a href="pydantic.html">Pydantic</a>).</li>
   <li><span class="ln">L13</span> No default on <code>database_url</code>: a missing <code>DATABASE_URL</code> is a validation error when settings are first read, at start-up. <em>Fail fast</em> beats a confusing connection error on the first request.</li>
   <li><span class="ln">L16</span> <code>sql_echo: bool</code>: the env var is a string; Pydantic converts <code>"true"</code>/<code>"1"</code>/<code>"yes"</code>.</li>
   <li><span class="ln">L19</span> The demo's slowness: a float read from <code>INGEST_SIMULATED_DELAY_PER_ROW_SECONDS</code>. Default 0, so tests run at full speed; <code>docker-compose.yml</code> sets 0.1.</li>
   <li><span class="ln">L21–31</span> The connection pool, per worker process. The defaults are SQLAlchemy's own, written out so they are visible and can be tuned with <code>DB_POOL_*</code> env vars instead of a code change. <code>Field(ge=1)</code> and friends make nonsense such as a pool of 0 fail at start-up, not under load (<a href="sqlalchemy.html#pool">Connection pool</a>).</li>
-  <li><span class="ln">L36–38</span> <code>@lru_cache</code> on a zero-argument function: a lazy singleton. The environment is read once; every caller shares one object. Tests change env vars, then call <code>get_settings.cache_clear()</code>.</li>
+  <li><span class="ln">L34–45</span> Where vendor files come from (<a href="storage.html">File storage</a>). <code>Literal["local", "s3"]</code> makes any other <code>FILE_SOURCE</code> a start-up error. No AWS credentials here: boto3 reads the standard <code>AWS_*</code> variables itself, so no secret passes through Settings.</li>
+  <li><span class="ln">L50–52</span> <code>@lru_cache</code> on a zero-argument function: a lazy singleton. The environment is read once; every caller shares one object. Tests change env vars, then call <code>get_settings.cache_clear()</code>.</li>
 </ol>
 <p><strong>Why a function, not a module-level <code>settings = Settings()</code>?</strong> A module-level object would read the environment at import, before tests can set it, and could not be reset.</p>
 
@@ -452,16 +469,17 @@
 <span class="ln">78</span>          Uuid, primary_key=True, server_default=func.gen_random_uuid()
 <span class="ln">79</span>      )
 <span class="ln">80</span>      source: Mapped[str] = mapped_column(Text)
-<span class="ln">81</span>      file_path: Mapped[str] = mapped_column(Text)
-<span class="ln">82</span>      status: Mapped[str] = mapped_column(Text)
-<span class="ln">83</span>      # Unknown until the file has been parsed.
-<span class="ln">84</span>      rows_total: Mapped[int | None] = mapped_column(Integer)
-<span class="ln">85</span>      rows_processed: Mapped[int] = mapped_column(Integer, server_default=&quot;0&quot;)
-<span class="ln">86</span>      # Client-facing message of a failed job; never raw database text.
-<span class="ln">87</span>      error: Mapped[str | None] = mapped_column(Text)
-<span class="ln">88</span>      created_at: Mapped[datetime] = mapped_column(
-<span class="ln">89</span>          DateTime(timezone=True), server_default=func.now()
-<span class="ln">90</span>      )</code></pre>
+<span class="ln">81</span>      # Where the file is in the vendor-file store, e.g. instruments/bonds.jsonl.
+<span class="ln">82</span>      object_key: Mapped[str] = mapped_column(Text)
+<span class="ln">83</span>      status: Mapped[str] = mapped_column(Text)
+<span class="ln">84</span>      # Unknown until the file has been parsed.
+<span class="ln">85</span>      rows_total: Mapped[int | None] = mapped_column(Integer)
+<span class="ln">86</span>      rows_processed: Mapped[int] = mapped_column(Integer, server_default=&quot;0&quot;)
+<span class="ln">87</span>      # Client-facing message of a failed job; never raw database text.
+<span class="ln">88</span>      error: Mapped[str | None] = mapped_column(Text)
+<span class="ln">89</span>      created_at: Mapped[datetime] = mapped_column(
+<span class="ln">90</span>          DateTime(timezone=True), server_default=func.now()
+<span class="ln">91</span>      )</code></pre>
 <ol class="lines">
   <li><span class="ln">L29</span> Table name: singular, snake_case, names one row.</li>
   <li><span class="ln">L34</span> The business identity: one row per <code>(isin, source)</code>. The database enforces it even with concurrent ingests; this is what makes a repeated ingest fail.</li>
@@ -473,7 +491,8 @@
   <li><span class="ln">L59–65</span> <code>IngestJob</code>: one row per requested ingest. The docstring states the design: the row, not a process's memory, is the truth about a job.</li>
   <li><span class="ln">L69–73</span> A check constraint limits <code>status</code> to the four states. <code>name="status"</code> becomes <code>ck_ingest_job_status</code> through the naming convention.</li>
   <li><span class="ln">L77–79</span> A UUID key generated by the database (<code>gen_random_uuid()</code>): job ids go into URLs, where a counter would leak volume and invite guessing.</li>
-  <li><span class="ln">L84–87</span> <code>rows_total</code> is nullable (unknown until parsed); <code>rows_processed</code> starts at 0; <code>error</code> holds a client-safe message.</li>
+  <li><span class="ln">L81–82</span> <code>object_key</code>: the file's key in the vendor-file bucket. It was <code>file_path</code>; the column was renamed by a hand-written migration (<a href="migrations.html#rename">why not autogenerate</a>).</li>
+  <li><span class="ln">L84–88</span> <code>rows_total</code> is nullable (unknown until parsed); <code>rows_processed</code> starts at 0; <code>error</code> holds a client-safe message.</li>
 </ol>
 <p>The <a href="sqlalchemy.html#models">SQLAlchemy</a> page has the full guide to writing model files.</p>
 
@@ -639,6 +658,177 @@
   <li><span class="ln">L92–99</span> Any other error (Postgres restarted, network): log, wait, reconnect, doubling the wait up to 30 s. <code>CancelledError</code> is re-raised so <code>stop()</code> works.</li>
 </ol>
 
+<h2 id="storage">app/storage/: where vendor files come from</h2>
+<p>Four small files. The service depends only on the protocol; which implementation it gets is configuration (<a href="storage.html">File storage</a> has the why).</p>
+<p class="file"><code>app/storage/base.py</code></p>
+<pre class="listing"><code><span class="ln"> 1</span>  &quot;&quot;&quot;The FileSource contract: what a service may ask of file storage.&quot;&quot;&quot;
+<span class="ln"> 2</span>
+<span class="ln"> 3</span>  from contextlib import AbstractContextManager
+<span class="ln"> 4</span>  from typing import Iterator, Protocol
+<span class="ln"> 5</span>
+<span class="ln"> 6</span>
+<span class="ln"> 7</span>  class FileSource(Protocol):
+<span class="ln"> 8</span>      &quot;&quot;&quot;Read vendor files by object key (&quot;instruments/bonds.jsonl&quot;).
+<span class="ln"> 9</span>
+<span class="ln">10</span>      Both methods raise FileNotFoundError for a missing object, whatever the
+<span class="ln">11</span>      backend, so the service handles &quot;missing&quot; one way. The same contract
+<span class="ln">12</span>      tests run against every implementation (tests/integration/storage/).
+<span class="ln">13</span>      &quot;&quot;&quot;
+<span class="ln">14</span>
+<span class="ln">15</span>      def exists(self, key: str) -&gt; bool:
+<span class="ln">16</span>          &quot;&quot;&quot;Whether an object is stored under this key.&quot;&quot;&quot;
+<span class="ln">17</span>          ...
+<span class="ln">18</span>
+<span class="ln">19</span>      def open_lines(self, key: str) -&gt; AbstractContextManager[Iterator[str]]:
+<span class="ln">20</span>          &quot;&quot;&quot;A context manager yielding the object&#x27;s lines as str, streamed.
+<span class="ln">21</span>
+<span class="ln">22</span>          Raises FileNotFoundError if there is no such object.
+<span class="ln">23</span>          &quot;&quot;&quot;
+<span class="ln">24</span>          ...</code></pre>
+<ol class="lines">
+  <li><span class="ln">L7–13</span> A <code>typing.Protocol</code>: anything with these two methods is a FileSource, no inheritance needed (the test fakes and both real sources just match it).</li>
+  <li><span class="ln">L15–23</span> <code>exists</code> for the cheap check at <code>POST</code>; <code>open_lines</code> as a context manager, so the backend can release its file or HTTP stream when the reader is done. Both raise <code>FileNotFoundError</code> for a missing object, so the service handles "missing" one way.</li>
+</ol>
+<p class="file"><code>app/storage/local.py</code></p>
+<pre class="listing"><code><span class="ln"> 1</span>  &quot;&quot;&quot;Object keys resolved under one local folder: for tests, and for running
+<span class="ln"> 2</span>  without MinIO (FILE_SOURCE=local).&quot;&quot;&quot;
+<span class="ln"> 3</span>
+<span class="ln"> 4</span>  from collections.abc import Iterator
+<span class="ln"> 5</span>  from contextlib import contextmanager
+<span class="ln"> 6</span>  from pathlib import Path
+<span class="ln"> 7</span>
+<span class="ln"> 8</span>
+<span class="ln"> 9</span>  class LocalFileSource:
+<span class="ln">10</span>      def __init__(self, root: str | Path):
+<span class="ln">11</span>          self._root = Path(root).resolve()
+<span class="ln">12</span>
+<span class="ln">13</span>      def _path(self, key: str) -&gt; Path:
+<span class="ln">14</span>          # Second guard behind the request schema: a key may never reach a file
+<span class="ln">15</span>          # outside the root (&quot;../secret&quot;, &quot;/etc/passwd&quot;).
+<span class="ln">16</span>          path = (self._root / key).resolve()
+<span class="ln">17</span>          if not path.is_relative_to(self._root):
+<span class="ln">18</span>              raise ValueError(f&quot;Object key points outside the file root: {key!r}&quot;)
+<span class="ln">19</span>          return path
+<span class="ln">20</span>
+<span class="ln">21</span>      def exists(self, key: str) -&gt; bool:
+<span class="ln">22</span>          return self._path(key).is_file()
+<span class="ln">23</span>
+<span class="ln">24</span>      @contextmanager
+<span class="ln">25</span>      def open_lines(self, key: str) -&gt; Iterator[Iterator[str]]:
+<span class="ln">26</span>          # open() raises FileNotFoundError itself. Iterating the file object
+<span class="ln">27</span>          # reads one line at a time, so memory stays flat for any size.
+<span class="ln">28</span>          with open(self._path(key), encoding=&quot;utf-8&quot;) as f:
+<span class="ln">29</span>              yield f</code></pre>
+<ol class="lines">
+  <li><span class="ln">L13–19</span> Resolve the key under the root, then refuse anything that ends up outside it (<code>../secret</code>, <code>/etc/passwd</code>). The request schema already rejects such keys with a 422; this is the second guard.</li>
+  <li><span class="ln">L25–29</span> Yield the open file: iterating it reads one line at a time.</li>
+</ol>
+<p class="file"><code>app/storage/s3.py</code></p>
+<pre class="listing"><code><span class="ln"> 1</span>  &quot;&quot;&quot;Object keys read from an S3 bucket: MinIO in Docker Compose, AWS S3 later.
+<span class="ln"> 2</span>
+<span class="ln"> 3</span>  Plain boto3, not the MinIO SDK: moving to real S3 is then a configuration
+<span class="ln"> 4</span>  change (no endpoint URL), not a code change.
+<span class="ln"> 5</span>  &quot;&quot;&quot;
+<span class="ln"> 6</span>
+<span class="ln"> 7</span>  from collections.abc import Iterator
+<span class="ln"> 8</span>  from contextlib import contextmanager
+<span class="ln"> 9</span>
+<span class="ln">10</span>  import boto3
+<span class="ln">11</span>  from botocore.config import Config
+<span class="ln">12</span>  from botocore.exceptions import ClientError
+<span class="ln">13</span>
+<span class="ln">14</span>  # Error codes S3 (and MinIO) use for &quot;no such object&quot;: NoSuchKey from
+<span class="ln">15</span>  # GetObject, a bare 404 from HeadObject, which has no body to name it.
+<span class="ln">16</span>  _MISSING = {&quot;NoSuchKey&quot;, &quot;404&quot;, &quot;NotFound&quot;}
+<span class="ln">17</span>
+<span class="ln">18</span>
+<span class="ln">19</span>  def make_s3_client(endpoint_url: str | None, **kwargs):
+<span class="ln">20</span>      &quot;&quot;&quot;A boto3 S3 client. A client (unlike a boto3 resource) is thread-safe,
+<span class="ln">21</span>      so one per process can serve every worker thread.
+<span class="ln">22</span>
+<span class="ln">23</span>      Path-style addressing (http://host/bucket/key) because MinIO doesn&#x27;t
+<span class="ln">24</span>      serve bucket names as subdomains (http://bucket.host/key) by default.
+<span class="ln">25</span>      Credentials and region come from the standard AWS_* environment
+<span class="ln">26</span>      variables unless passed in kwargs (tests do).
+<span class="ln">27</span>      &quot;&quot;&quot;
+<span class="ln">28</span>      return boto3.client(
+<span class="ln">29</span>          &quot;s3&quot;,
+<span class="ln">30</span>          endpoint_url=endpoint_url,
+<span class="ln">31</span>          config=Config(s3={&quot;addressing_style&quot;: &quot;path&quot;}),
+<span class="ln">32</span>          **kwargs,
+<span class="ln">33</span>      )
+<span class="ln">34</span>
+<span class="ln">35</span>
+<span class="ln">36</span>  class S3FileSource:
+<span class="ln">37</span>      def __init__(self, client, bucket: str):
+<span class="ln">38</span>          self._client = client
+<span class="ln">39</span>          self._bucket = bucket
+<span class="ln">40</span>
+<span class="ln">41</span>      def exists(self, key: str) -&gt; bool:
+<span class="ln">42</span>          try:
+<span class="ln">43</span>              self._client.head_object(Bucket=self._bucket, Key=key)
+<span class="ln">44</span>          except ClientError as exc:
+<span class="ln">45</span>              if exc.response[&quot;Error&quot;][&quot;Code&quot;] in _MISSING:
+<span class="ln">46</span>                  return False
+<span class="ln">47</span>              raise
+<span class="ln">48</span>          return True
+<span class="ln">49</span>
+<span class="ln">50</span>      @contextmanager
+<span class="ln">51</span>      def open_lines(self, key: str) -&gt; Iterator[Iterator[str]]:
+<span class="ln">52</span>          try:
+<span class="ln">53</span>              response = self._client.get_object(Bucket=self._bucket, Key=key)
+<span class="ln">54</span>          except ClientError as exc:
+<span class="ln">55</span>              if exc.response[&quot;Error&quot;][&quot;Code&quot;] in _MISSING:
+<span class="ln">56</span>                  raise FileNotFoundError(key) from None
+<span class="ln">57</span>              raise
+<span class="ln">58</span>          body = response[&quot;Body&quot;]
+<span class="ln">59</span>          try:
+<span class="ln">60</span>              # Streamed in chunks and split into lines: the object is never
+<span class="ln">61</span>              # read into memory whole. iter_lines yields bytes per line.
+<span class="ln">62</span>              yield (line.decode(&quot;utf-8&quot;) for line in body.iter_lines())
+<span class="ln">63</span>          finally:
+<span class="ln">64</span>              body.close()</code></pre>
+<ol class="lines">
+  <li><span class="ln">L16</span> The codes S3 and MinIO use for "no such object": <code>NoSuchKey</code> from GET, a bare 404 from HEAD (which has no body to name it).</li>
+  <li><span class="ln">L19–33</span> One helper builds the client, used by the factory and by the tests, so both get path-style addressing (MinIO doesn't serve <code>bucket.host</code> names). A boto3 client is thread-safe; a resource is not.</li>
+  <li><span class="ln">L41–48</span> <code>exists</code> is a <code>HEAD</code>: no data transferred. Only "missing" becomes <code>False</code>; any other error (credentials, network) propagates as a bug.</li>
+  <li><span class="ln">L51–64</span> <code>open_lines</code>: <code>GET</code>, then <code>Body.iter_lines()</code>, which streams the object in chunks and splits it into lines; each is decoded as UTF-8. The object is never read into memory whole, and the body is closed in <code>finally</code>.</li>
+</ol>
+<p class="file"><code>app/storage/factory.py</code></p>
+<pre class="listing"><code><span class="ln"> 1</span>  &quot;&quot;&quot;Pick the FileSource named by settings.file_source.&quot;&quot;&quot;
+<span class="ln"> 2</span>
+<span class="ln"> 3</span>  from collections.abc import Callable
+<span class="ln"> 4</span>  from functools import lru_cache
+<span class="ln"> 5</span>
+<span class="ln"> 6</span>  from app.core.config import Settings, get_settings
+<span class="ln"> 7</span>  from app.storage.base import FileSource
+<span class="ln"> 8</span>  from app.storage.local import LocalFileSource
+<span class="ln"> 9</span>  from app.storage.s3 import S3FileSource, make_s3_client
+<span class="ln">10</span>
+<span class="ln">11</span>
+<span class="ln">12</span>  def _local(settings: Settings) -&gt; FileSource:
+<span class="ln">13</span>      return LocalFileSource(settings.local_file_root)
+<span class="ln">14</span>
+<span class="ln">15</span>
+<span class="ln">16</span>  def _s3(settings: Settings) -&gt; FileSource:
+<span class="ln">17</span>      return S3FileSource(make_s3_client(settings.s3_endpoint_url), settings.s3_bucket)
+<span class="ln">18</span>
+<span class="ln">19</span>
+<span class="ln">20</span>  # Looked up by key, not an if/else chain (CLAUDE.md registry rule): a new
+<span class="ln">21</span>  # backend is one function and one entry here.
+<span class="ln">22</span>  _SOURCES: dict[str, Callable[[Settings], FileSource]] = {&quot;local&quot;: _local, &quot;s3&quot;: _s3}
+<span class="ln">23</span>
+<span class="ln">24</span>
+<span class="ln">25</span>  # Cached like get_engine(): one source (and one boto3 client) per process.
+<span class="ln">26</span>  @lru_cache
+<span class="ln">27</span>  def get_file_source() -&gt; FileSource:
+<span class="ln">28</span>      settings = get_settings()
+<span class="ln">29</span>      return _SOURCES[settings.file_source](settings)</code></pre>
+<ol class="lines">
+  <li><span class="ln">L12–22</span> One small function per backend, looked up by key: the project's registry rule, instead of an if/else on the setting.</li>
+  <li><span class="ln">L26–29</span> Cached like <code>get_engine()</code>: one source, and one boto3 client, per process. The router passes it to the service.</li>
+</ol>
+
 <h2 id="schemas">app/instrument/schemas.py: the API's data shapes</h2>
 <p class="file"><code>app/instrument/schemas.py</code></p>
 <pre class="listing"><code><span class="ln"> 1</span>  &quot;&quot;&quot;Pydantic models: the shape of data crossing the API boundary.&quot;&quot;&quot;
@@ -647,58 +837,72 @@
 <span class="ln"> 4</span>  from typing import Any, Literal
 <span class="ln"> 5</span>  from uuid import UUID
 <span class="ln"> 6</span>
-<span class="ln"> 7</span>  from pydantic import BaseModel
+<span class="ln"> 7</span>  from pydantic import BaseModel, Field, field_validator
 <span class="ln"> 8</span>
 <span class="ln"> 9</span>
 <span class="ln">10</span>  class IngestRequest(BaseModel):
 <span class="ln">11</span>      # A missing field is rejected with 422 before any of our code runs.
-<span class="ln">12</span>      file_path: str
-<span class="ln">13</span>      source: str
-<span class="ln">14</span>
-<span class="ln">15</span>
-<span class="ln">16</span>  class IngestResult(BaseModel):
-<span class="ln">17</span>      # Returned by the service and sent as-is by the router. It holds plain
-<span class="ln">18</span>      # counts and nothing HTTP-specific, so a CLI could print the same object.
-<span class="ln">19</span>      lines_read: int
-<span class="ln">20</span>      rows_inserted: int
-<span class="ln">21</span>      lines_failed: int
-<span class="ln">22</span>
-<span class="ln">23</span>
-<span class="ln">24</span>  class StoredInstrument(BaseModel):
-<span class="ln">25</span>      # One stored row, as read back. payload is the original vendor object.
-<span class="ln">26</span>      isin: str
-<span class="ln">27</span>      source: str
-<span class="ln">28</span>      payload: dict[str, Any]
-<span class="ln">29</span>      received_at: datetime
-<span class="ln">30</span>
-<span class="ln">31</span>
-<span class="ln">32</span>  # The four states of an ingest job, as stored in ingest_job.status.
-<span class="ln">33</span>  JobStatus = Literal[&quot;queued&quot;, &quot;running&quot;, &quot;succeeded&quot;, &quot;failed&quot;]
-<span class="ln">34</span>
+<span class="ln">12</span>      # An object key in the vendor-file store (&quot;instruments/bonds_100.jsonl&quot;),
+<span class="ln">13</span>      # never a server path: the client can&#x27;t point the API at arbitrary files.
+<span class="ln">14</span>      object_key: str = Field(min_length=1, max_length=512)
+<span class="ln">15</span>      source: str
+<span class="ln">16</span>
+<span class="ln">17</span>      @field_validator(&quot;object_key&quot;)
+<span class="ln">18</span>      @classmethod
+<span class="ln">19</span>      def relative_without_dot_dot(cls, key: str) -&gt; str:
+<span class="ln">20</span>          # Keys are relative names inside the store. The local file source
+<span class="ln">21</span>          # checks again, but a bad key should be a 422 before our code runs.
+<span class="ln">22</span>          if key.startswith(&quot;/&quot;):
+<span class="ln">23</span>              raise ValueError(&quot;must be relative (no leading /)&quot;)
+<span class="ln">24</span>          if &quot;..&quot; in key.split(&quot;/&quot;):
+<span class="ln">25</span>              raise ValueError(&quot;must not contain a &#x27;..&#x27; segment&quot;)
+<span class="ln">26</span>          return key
+<span class="ln">27</span>
+<span class="ln">28</span>
+<span class="ln">29</span>  class IngestResult(BaseModel):
+<span class="ln">30</span>      # Returned by the service and sent as-is by the router. It holds plain
+<span class="ln">31</span>      # counts and nothing HTTP-specific, so a CLI could print the same object.
+<span class="ln">32</span>      lines_read: int
+<span class="ln">33</span>      rows_inserted: int
+<span class="ln">34</span>      lines_failed: int
 <span class="ln">35</span>
-<span class="ln">36</span>  class IngestAccepted(BaseModel):
-<span class="ln">37</span>      # The 202 body: enough to find the job again.
-<span class="ln">38</span>      job_id: UUID
-<span class="ln">39</span>      status: JobStatus
-<span class="ln">40</span>
-<span class="ln">41</span>
-<span class="ln">42</span>  class StoredIngestJob(BaseModel):
-<span class="ln">43</span>      job_id: UUID
-<span class="ln">44</span>      source: str
-<span class="ln">45</span>      file_path: str
-<span class="ln">46</span>      status: JobStatus
-<span class="ln">47</span>      # rows_total is None until the file has been parsed.
-<span class="ln">48</span>      rows_total: int | None
-<span class="ln">49</span>      rows_processed: int
-<span class="ln">50</span>      error: str | None
-<span class="ln">51</span>      created_at: datetime</code></pre>
+<span class="ln">36</span>
+<span class="ln">37</span>  class StoredInstrument(BaseModel):
+<span class="ln">38</span>      # One stored row, as read back. payload is the original vendor object.
+<span class="ln">39</span>      isin: str
+<span class="ln">40</span>      source: str
+<span class="ln">41</span>      payload: dict[str, Any]
+<span class="ln">42</span>      received_at: datetime
+<span class="ln">43</span>
+<span class="ln">44</span>
+<span class="ln">45</span>  # The four states of an ingest job, as stored in ingest_job.status.
+<span class="ln">46</span>  JobStatus = Literal[&quot;queued&quot;, &quot;running&quot;, &quot;succeeded&quot;, &quot;failed&quot;]
+<span class="ln">47</span>
+<span class="ln">48</span>
+<span class="ln">49</span>  class IngestAccepted(BaseModel):
+<span class="ln">50</span>      # The 202 body: enough to find the job again.
+<span class="ln">51</span>      job_id: UUID
+<span class="ln">52</span>      status: JobStatus
+<span class="ln">53</span>
+<span class="ln">54</span>
+<span class="ln">55</span>  class StoredIngestJob(BaseModel):
+<span class="ln">56</span>      job_id: UUID
+<span class="ln">57</span>      source: str
+<span class="ln">58</span>      object_key: str
+<span class="ln">59</span>      status: JobStatus
+<span class="ln">60</span>      # rows_total is None until the file has been parsed.
+<span class="ln">61</span>      rows_total: int | None
+<span class="ln">62</span>      rows_processed: int
+<span class="ln">63</span>      error: str | None
+<span class="ln">64</span>      created_at: datetime</code></pre>
 <ol class="lines">
-  <li><span class="ln">L10–13</span> <code>IngestRequest</code>: the JSON body of <code>POST /ingest</code>. Because it is a Pydantic model, FastAPI reads it from the body and answers 422 if a field is missing or not a string.</li>
-  <li><span class="ln">L16–21</span> <code>IngestResult</code>: what the synchronous <code>ingest_file</code> returns (used by a command-line job and tests). Plain counts, nothing HTTP-specific.</li>
-  <li><span class="ln">L24–29</span> <code>StoredInstrument</code>: the response of the GET. It lists exactly the four fields clients get, not every column (<code>id</code> and <code>payload_hash</code> are internal). <code>datetime</code> serialises as ISO 8601 with its timezone.</li>
-  <li><span class="ln">L33</span> <code>JobStatus</code>: a <code>Literal</code> of the four states, so a wrong status can't be returned and <code>/docs</code> lists the allowed values.</li>
-  <li><span class="ln">L36–39</span> <code>IngestAccepted</code>: the 202 body, just enough to find the job again.</li>
-  <li><span class="ln">L42–51</span> <code>StoredIngestJob</code>: what <code>GET /ingest/jobs/{id}</code> returns and every stream event carries. <code>UUID</code> serialises as a string.</li>
+  <li><span class="ln">L10–15</span> <code>IngestRequest</code>: the JSON body of <code>POST /ingest</code>. <code>object_key</code> names a file in the vendor-file store, never a server path, so a client can't point the API at arbitrary files. <code>Field(min_length=1, max_length=512)</code>: empty or absurdly long keys are a 422.</li>
+  <li><span class="ln">L17–26</span> A <code>field_validator</code> for what types can't express: the key must be relative and contain no <code>..</code> segment. Runs before any of our code, so a bad key never reaches the file source.</li>
+  <li><span class="ln">L29–34</span> <code>IngestResult</code>: what the synchronous <code>ingest_file</code> returns (used by a command-line job and tests).</li>
+  <li><span class="ln">L37–42</span> <code>StoredInstrument</code>: the response of the GET, exactly the four fields clients get.</li>
+  <li><span class="ln">L46</span> <code>JobStatus</code>: a <code>Literal</code> of the four states, so a wrong status can't be returned and <code>/docs</code> lists the allowed values.</li>
+  <li><span class="ln">L49–52</span> <code>IngestAccepted</code>: the 202 body, just enough to find the job again.</li>
+  <li><span class="ln">L55–64</span> <code>StoredIngestJob</code>: what <code>GET /ingest/jobs/{id}</code> returns and every stream event carries, including the <code>object_key</code> it was started with.</li>
 </ol>
 <p>Separate request and response models, never the table class: see "Writing schemas.py" in <a href="pydantic.html">Pydantic</a>.</p>
 
@@ -730,147 +934,159 @@
 <span class="ln">24</span>      return f&quot;lines {head} and {numbers[-1]}&quot;
 <span class="ln">25</span>
 <span class="ln">26</span>
-<span class="ln">27</span>  class InputFileNotFound(NotFound):
-<span class="ln">28</span>      def __init__(self, file_path: str):
-<span class="ln">29</span>          super().__init__(f&quot;File not found: {file_path}&quot;)
-<span class="ln">30</span>          self.file_path = file_path
-<span class="ln">31</span>
-<span class="ln">32</span>
-<span class="ln">33</span>  class DuplicateInstrument(Conflict):
-<span class="ln">34</span>      &quot;&quot;&quot;An (isin, source) pair in the batch is already stored; nothing was inserted.
-<span class="ln">35</span>
-<span class="ln">36</span>      isins names the clashes when the service found them itself; without it
-<span class="ln">37</span>      (two jobs racing past that check, caught by the unique constraint) the
-<span class="ln">38</span>      message says only which source.
-<span class="ln">39</span>      &quot;&quot;&quot;
-<span class="ln">40</span>
-<span class="ln">41</span>      def __init__(self, source: str, isins: list[str] | None = None):
-<span class="ln">42</span>          message = f&quot;Instrument already exists for this source: source={source}&quot;
-<span class="ln">43</span>          if isins:
-<span class="ln">44</span>              message += f&quot; isin={_first(isins)}&quot;
-<span class="ln">45</span>          super().__init__(message)
-<span class="ln">46</span>          self.source = source
-<span class="ln">47</span>          self.isins = isins or []
-<span class="ln">48</span>
-<span class="ln">49</span>
-<span class="ln">50</span>  class DuplicateInFile(InvalidInput):
-<span class="ln">51</span>      &quot;&quot;&quot;The same ISIN appears on more than one line of one file.
-<span class="ln">52</span>
-<span class="ln">53</span>      InvalidInput (422), not Conflict: the file itself is wrong, whatever is
-<span class="ln">54</span>      stored. clashes maps each repeated ISIN to its line numbers.
-<span class="ln">55</span>      &quot;&quot;&quot;
-<span class="ln">56</span>
-<span class="ln">57</span>      def __init__(self, clashes: dict[str, list[int]]):
-<span class="ln">58</span>          parts = [f&quot;{isin} on {_lines(lines)}&quot; for isin, lines in clashes.items()]
-<span class="ln">59</span>          shown = &quot;; &quot;.join(parts[:SHOWN])
-<span class="ln">60</span>          hidden = len(parts) - SHOWN
-<span class="ln">61</span>          message = f&quot;Duplicate ISIN in file: {shown}&quot;
-<span class="ln">62</span>          if hidden &gt; 0:
-<span class="ln">63</span>              message += f&quot;; and {hidden} more&quot;
-<span class="ln">64</span>          super().__init__(message)
-<span class="ln">65</span>          self.clashes = clashes
-<span class="ln">66</span>
-<span class="ln">67</span>
-<span class="ln">68</span>  class InstrumentNotFound(NotFound):
-<span class="ln">69</span>      def __init__(self, source: str, isin: str):
-<span class="ln">70</span>          super().__init__(f&quot;Instrument not found: source={source} isin={isin}&quot;)
-<span class="ln">71</span>          self.source = source
-<span class="ln">72</span>          self.isin = isin
+<span class="ln">27</span>  class InputObjectNotFound(InvalidInput):
+<span class="ln">28</span>      &quot;&quot;&quot;The request names an object key that isn&#x27;t stored.
+<span class="ln">29</span>
+<span class="ln">30</span>      InvalidInput (422), not NotFound (404): the URL (/ingest) exists; it is
+<span class="ln">31</span>      the request body that refers to missing data.
+<span class="ln">32</span>      &quot;&quot;&quot;
+<span class="ln">33</span>
+<span class="ln">34</span>      def __init__(self, object_key: str):
+<span class="ln">35</span>          super().__init__(f&quot;Object not found: {object_key}&quot;)
+<span class="ln">36</span>          self.object_key = object_key
+<span class="ln">37</span>
+<span class="ln">38</span>
+<span class="ln">39</span>  class DuplicateInstrument(Conflict):
+<span class="ln">40</span>      &quot;&quot;&quot;An (isin, source) pair in the batch is already stored; nothing was inserted.
+<span class="ln">41</span>
+<span class="ln">42</span>      isins names the clashes when the service found them itself; without it
+<span class="ln">43</span>      (two jobs racing past that check, caught by the unique constraint) the
+<span class="ln">44</span>      message says only which source.
+<span class="ln">45</span>      &quot;&quot;&quot;
+<span class="ln">46</span>
+<span class="ln">47</span>      def __init__(self, source: str, isins: list[str] | None = None):
+<span class="ln">48</span>          message = f&quot;Instrument already exists for this source: source={source}&quot;
+<span class="ln">49</span>          if isins:
+<span class="ln">50</span>              message += f&quot; isin={_first(isins)}&quot;
+<span class="ln">51</span>          super().__init__(message)
+<span class="ln">52</span>          self.source = source
+<span class="ln">53</span>          self.isins = isins or []
+<span class="ln">54</span>
+<span class="ln">55</span>
+<span class="ln">56</span>  class DuplicateInFile(InvalidInput):
+<span class="ln">57</span>      &quot;&quot;&quot;The same ISIN appears on more than one line of one file.
+<span class="ln">58</span>
+<span class="ln">59</span>      InvalidInput (422), not Conflict: the file itself is wrong, whatever is
+<span class="ln">60</span>      stored. clashes maps each repeated ISIN to its line numbers.
+<span class="ln">61</span>      &quot;&quot;&quot;
+<span class="ln">62</span>
+<span class="ln">63</span>      def __init__(self, clashes: dict[str, list[int]]):
+<span class="ln">64</span>          parts = [f&quot;{isin} on {_lines(lines)}&quot; for isin, lines in clashes.items()]
+<span class="ln">65</span>          shown = &quot;; &quot;.join(parts[:SHOWN])
+<span class="ln">66</span>          hidden = len(parts) - SHOWN
+<span class="ln">67</span>          message = f&quot;Duplicate ISIN in file: {shown}&quot;
+<span class="ln">68</span>          if hidden &gt; 0:
+<span class="ln">69</span>              message += f&quot;; and {hidden} more&quot;
+<span class="ln">70</span>          super().__init__(message)
+<span class="ln">71</span>          self.clashes = clashes
+<span class="ln">72</span>
 <span class="ln">73</span>
-<span class="ln">74</span>
-<span class="ln">75</span>  class IngestJobNotFound(NotFound):
-<span class="ln">76</span>      def __init__(self, job_id):
-<span class="ln">77</span>          super().__init__(f&quot;Ingest job not found: job_id={job_id}&quot;)
-<span class="ln">78</span>          self.job_id = job_id</code></pre>
+<span class="ln">74</span>  class InstrumentNotFound(NotFound):
+<span class="ln">75</span>      def __init__(self, source: str, isin: str):
+<span class="ln">76</span>          super().__init__(f&quot;Instrument not found: source={source} isin={isin}&quot;)
+<span class="ln">77</span>          self.source = source
+<span class="ln">78</span>          self.isin = isin
+<span class="ln">79</span>
+<span class="ln">80</span>
+<span class="ln">81</span>  class IngestJobNotFound(NotFound):
+<span class="ln">82</span>      def __init__(self, job_id):
+<span class="ln">83</span>          super().__init__(f&quot;Ingest job not found: job_id={job_id}&quot;)
+<span class="ln">84</span>          self.job_id = job_id</code></pre>
 <ol class="lines">
   <li><span class="ln">L9</span> The feature imports the kinds from <code>app/core</code>; <code>app/core</code> never imports a feature.</li>
   <li><span class="ln">L11–24</span> Messages name at most five clashes (<code>_first</code>) and read naturally (<code>_lines</code>: "lines 1, 3 and 7"), so a bad 100,000-line file still gets a short, useful message.</li>
-  <li><span class="ln">L27–30</span> <code>InputFileNotFound(NotFound)</code>: the parent class is the whole HTTP decision (404). The message is built once, in the exception, so every caller (the handler, logs, a CLI) shows the same text.</li>
-  <li><span class="ln">L33–47</span> <code>DuplicateInstrument(Conflict)</code>: the file clashes with rows already stored for the source. It names the clashing ISINs (the client's own data, safe to show) when the service found them; on the race path (the unique constraint fired) it names only the source, because the database's own text never goes into a message.</li>
-  <li><span class="ln">L50–65</span> <code>DuplicateInFile(InvalidInput)</code>: the file repeats an ISIN, with the line numbers to fix. <code>InvalidInput</code> (422), not <code>Conflict</code>: the file itself is wrong, whatever is stored (<a href="request-lifecycle.html#duplicates">the duplicate policy</a>).</li>
-  <li><span class="ln">L68–78</span> <code>InstrumentNotFound</code> and <code>IngestJobNotFound</code>: both <code>NotFound</code>, 404.</li>
+  <li><span class="ln">L27–36</span> <code>InputObjectNotFound(InvalidInput)</code>: the parent class is the whole HTTP decision. 422, not 404: <code>/ingest</code> exists; the body refers to a missing object. The message is built once, in the exception, so every caller (the handler, logs, a CLI) shows the same text.</li>
+  <li><span class="ln">L39–53</span> <code>DuplicateInstrument(Conflict)</code>: the file clashes with rows already stored for the source. It names the clashing ISINs (the client's own data, safe to show) when the service found them; on the race path (the unique constraint fired) it names only the source, because the database's own text never goes into a message.</li>
+  <li><span class="ln">L56–71</span> <code>DuplicateInFile(InvalidInput)</code>: the file repeats an ISIN, with the line numbers to fix. <code>InvalidInput</code> (422), not <code>Conflict</code>: the file itself is wrong, whatever is stored (<a href="request-lifecycle.html#duplicates">the duplicate policy</a>).</li>
+  <li><span class="ln">L74–84</span> <code>InstrumentNotFound</code> and <code>IngestJobNotFound</code>: both <code>NotFound</code>, 404.</li>
   <li>No status codes anywhere in this file. Which status each kind gets is decided once, in <code>main.py</code> (<a href="layers.html#errors">Error handling</a>).</li>
 </ol>
 
 <h2 id="reader">app/instrument/reader.py: parsing, no I/O beyond the file</h2>
 <p class="file"><code>app/instrument/reader.py</code></p>
-<pre class="listing"><code><span class="ln"> 1</span>  &quot;&quot;&quot;Parse a JSONL file into rows. Pure Python: no DB, no HTTP.&quot;&quot;&quot;
+<pre class="listing"><code><span class="ln"> 1</span>  &quot;&quot;&quot;Parse JSONL lines into rows. Pure Python: no DB, no HTTP, no files.
 <span class="ln"> 2</span>
-<span class="ln"> 3</span>  import json
-<span class="ln"> 4</span>  import logging
-<span class="ln"> 5</span>  from dataclasses import dataclass, field
-<span class="ln"> 6</span>
-<span class="ln"> 7</span>  log = logging.getLogger(__name__)
-<span class="ln"> 8</span>
-<span class="ln"> 9</span>
-<span class="ln">10</span>  @dataclass
-<span class="ln">11</span>  class ReadResult:
-<span class="ln">12</span>      rows: list[dict] = field(default_factory=list)
-<span class="ln">13</span>      # The file&#x27;s line number for each row, in step with rows, so errors can
-<span class="ln">14</span>      # point at the exact line to fix.
-<span class="ln">15</span>      row_lines: list[int] = field(default_factory=list)
-<span class="ln">16</span>      lines_read: int = 0
-<span class="ln">17</span>      # Line numbers, not just a count, so callers and tests can see exactly
-<span class="ln">18</span>      # which lines were skipped.
-<span class="ln">19</span>      failed_lines: list[int] = field(default_factory=list)
-<span class="ln">20</span>
-<span class="ln">21</span>      @property
-<span class="ln">22</span>      def lines_failed(self) -&gt; int:
-<span class="ln">23</span>          return len(self.failed_lines)
-<span class="ln">24</span>
-<span class="ln">25</span>
-<span class="ln">26</span>  def read_jsonl(file_path: str) -&gt; ReadResult:
-<span class="ln">27</span>      &quot;&quot;&quot;Raises FileNotFoundError if the file doesn&#x27;t exist.&quot;&quot;&quot;
-<span class="ln">28</span>      result = ReadResult()
-<span class="ln">29</span>
-<span class="ln">30</span>      # Iterate the file object line by line instead of f.read(): memory stays
-<span class="ln">31</span>      # flat no matter how large the vendor file gets.
-<span class="ln">32</span>      with open(file_path, encoding=&quot;utf-8&quot;) as f:
-<span class="ln">33</span>          for line_no, line in enumerate(f, start=1):
-<span class="ln">34</span>              # A trailing newline or blank line isn&#x27;t data, so we don&#x27;t count it.
-<span class="ln">35</span>              if not line.strip():
-<span class="ln">36</span>                  continue
-<span class="ln">37</span>              result.lines_read += 1
-<span class="ln">38</span>
-<span class="ln">39</span>              try:
-<span class="ln">40</span>                  obj = json.loads(line)
-<span class="ln">41</span>              except json.JSONDecodeError as exc:
-<span class="ln">42</span>                  # One bad line shouldn&#x27;t sink the file. Log the line number
-<span class="ln">43</span>                  # (not the content, which could be huge) and move on.
-<span class="ln">44</span>                  result.failed_lines.append(line_no)
-<span class="ln">45</span>                  log.warning(&quot;Line %d: invalid JSON (%s), skipped&quot;, line_no, exc)
-<span class="ln">46</span>                  continue
-<span class="ln">47</span>
-<span class="ln">48</span>              # Valid JSON is not enough: isin goes into a NOT NULL column, and
-<span class="ln">49</span>              # without this check one bad row would fail the whole transaction.
-<span class="ln">50</span>              if not isinstance(obj, dict) or not obj.get(&quot;isin&quot;):
-<span class="ln">51</span>                  result.failed_lines.append(line_no)
-<span class="ln">52</span>                  log.warning(&quot;Line %d: not an object with an &#x27;isin&#x27;, skipped&quot;, line_no)
-<span class="ln">53</span>                  continue
-<span class="ln">54</span>
-<span class="ln">55</span>              result.rows.append(obj)
-<span class="ln">56</span>              result.row_lines.append(line_no)
-<span class="ln">57</span>
-<span class="ln">58</span>      return result
+<span class="ln"> 3</span>  The lines come from a FileSource (app/storage/): an open local file or a
+<span class="ln"> 4</span>  streamed S3 object. Taking lines instead of a path keeps parsing independent
+<span class="ln"> 5</span>  of where the file lives, and makes it testable with a list of strings.
+<span class="ln"> 6</span>  &quot;&quot;&quot;
+<span class="ln"> 7</span>
+<span class="ln"> 8</span>  import json
+<span class="ln"> 9</span>  import logging
+<span class="ln">10</span>  from collections.abc import Iterable
+<span class="ln">11</span>  from dataclasses import dataclass, field
+<span class="ln">12</span>
+<span class="ln">13</span>  log = logging.getLogger(__name__)
+<span class="ln">14</span>
+<span class="ln">15</span>
+<span class="ln">16</span>  @dataclass
+<span class="ln">17</span>  class ReadResult:
+<span class="ln">18</span>      rows: list[dict] = field(default_factory=list)
+<span class="ln">19</span>      # The file&#x27;s line number for each row, in step with rows, so errors can
+<span class="ln">20</span>      # point at the exact line to fix.
+<span class="ln">21</span>      row_lines: list[int] = field(default_factory=list)
+<span class="ln">22</span>      lines_read: int = 0
+<span class="ln">23</span>      # Line numbers, not just a count, so callers and tests can see exactly
+<span class="ln">24</span>      # which lines were skipped.
+<span class="ln">25</span>      failed_lines: list[int] = field(default_factory=list)
+<span class="ln">26</span>
+<span class="ln">27</span>      @property
+<span class="ln">28</span>      def lines_failed(self) -&gt; int:
+<span class="ln">29</span>          return len(self.failed_lines)
+<span class="ln">30</span>
+<span class="ln">31</span>
+<span class="ln">32</span>  def read_jsonl(lines: Iterable[str]) -&gt; ReadResult:
+<span class="ln">33</span>      &quot;&quot;&quot;Parse lines, with or without their trailing newline.&quot;&quot;&quot;
+<span class="ln">34</span>      result = ReadResult()
+<span class="ln">35</span>
+<span class="ln">36</span>      # One line at a time, never the whole file: memory stays flat no matter
+<span class="ln">37</span>      # how large the vendor file gets.
+<span class="ln">38</span>      for line_no, line in enumerate(lines, start=1):
+<span class="ln">39</span>          # A trailing newline or blank line isn&#x27;t data, so we don&#x27;t count it.
+<span class="ln">40</span>          if not line.strip():
+<span class="ln">41</span>              continue
+<span class="ln">42</span>          result.lines_read += 1
+<span class="ln">43</span>
+<span class="ln">44</span>          try:
+<span class="ln">45</span>              obj = json.loads(line)
+<span class="ln">46</span>          except json.JSONDecodeError as exc:
+<span class="ln">47</span>              # One bad line shouldn&#x27;t sink the file. Log the line number
+<span class="ln">48</span>              # (not the content, which could be huge) and move on.
+<span class="ln">49</span>              result.failed_lines.append(line_no)
+<span class="ln">50</span>              log.warning(&quot;Line %d: invalid JSON (%s), skipped&quot;, line_no, exc)
+<span class="ln">51</span>              continue
+<span class="ln">52</span>
+<span class="ln">53</span>          # Valid JSON is not enough: isin goes into a NOT NULL column, and
+<span class="ln">54</span>          # without this check one bad row would fail the whole transaction.
+<span class="ln">55</span>          if not isinstance(obj, dict) or not obj.get(&quot;isin&quot;):
+<span class="ln">56</span>              result.failed_lines.append(line_no)
+<span class="ln">57</span>              log.warning(&quot;Line %d: not an object with an &#x27;isin&#x27;, skipped&quot;, line_no)
+<span class="ln">58</span>              continue
 <span class="ln">59</span>
-<span class="ln">60</span>
-<span class="ln">61</span>  def find_duplicate_isins(result: ReadResult) -&gt; dict[str, list[int]]:
-<span class="ln">62</span>      &quot;&quot;&quot;ISINs that appear on more than one line -&gt; those line numbers.
-<span class="ln">63</span>
-<span class="ln">64</span>      In file order (by first appearance). Empty when every ISIN is unique.
-<span class="ln">65</span>      &quot;&quot;&quot;
-<span class="ln">66</span>      lines_by_isin: dict[str, list[int]] = {}
-<span class="ln">67</span>      for row, line_no in zip(result.rows, result.row_lines):
-<span class="ln">68</span>          lines_by_isin.setdefault(row[&quot;isin&quot;], []).append(line_no)
-<span class="ln">69</span>      return {isin: lines for isin, lines in lines_by_isin.items() if len(lines) &gt; 1}</code></pre>
+<span class="ln">60</span>          result.rows.append(obj)
+<span class="ln">61</span>          result.row_lines.append(line_no)
+<span class="ln">62</span>
+<span class="ln">63</span>      return result
+<span class="ln">64</span>
+<span class="ln">65</span>
+<span class="ln">66</span>  def find_duplicate_isins(result: ReadResult) -&gt; dict[str, list[int]]:
+<span class="ln">67</span>      &quot;&quot;&quot;ISINs that appear on more than one line -&gt; those line numbers.
+<span class="ln">68</span>
+<span class="ln">69</span>      In file order (by first appearance). Empty when every ISIN is unique.
+<span class="ln">70</span>      &quot;&quot;&quot;
+<span class="ln">71</span>      lines_by_isin: dict[str, list[int]] = {}
+<span class="ln">72</span>      for row, line_no in zip(result.rows, result.row_lines):
+<span class="ln">73</span>          lines_by_isin.setdefault(row[&quot;isin&quot;], []).append(line_no)
+<span class="ln">74</span>      return {isin: lines for isin, lines in lines_by_isin.items() if len(lines) &gt; 1}</code></pre>
 <ol class="lines">
-  <li><span class="ln">L10–23</span> A <code>@dataclass</code>, not a Pydantic model: internal data, nothing to validate, no JSON boundary. <code>row_lines</code> runs in step with <code>rows</code>: the file's line number of each row, so a duplicate can be reported by line. <code>lines_failed</code> is derived from <code>failed_lines</code>, so the two can never disagree.</li>
-  <li><span class="ln">L32–33</span> Iterating the file object reads one line at a time: memory stays flat for any file size. <code>enumerate(f, start=1)</code> gives human line numbers.</li>
-  <li><span class="ln">L35–37</span> Blank lines (including the trailing newline) aren't data and aren't counted.</li>
-  <li><span class="ln">L39–46</span> One bad line doesn't sink the file: record its number, log a warning (the number, not the content), continue.</li>
-  <li><span class="ln">L50</span> Valid JSON is not enough. <code>isinstance(obj, dict)</code> rejects arrays and numbers; <code>not obj.get("isin")</code> rejects a missing, <code>null</code> or empty ISIN.</li>
-  <li><span class="ln">L55–56</span> The whole original object is kept, unmodified, for the JSONB column, and its line number next to it.</li>
-  <li><span class="ln">L61–69</span> <code>find_duplicate_isins</code>: pure Python, no database. Group line numbers by ISIN, keep those seen more than once, in file order. The reader still doesn't <em>judge</em>: the service applies the policy.</li>
+  <li><span class="ln">L1–6</span> The reader parses lines it is given and opens nothing: the lines come from a FileSource (a local file or a streamed S3 object). So parsing doesn't care where the file lives, and tests pass a plain list of strings.</li>
+  <li><span class="ln">L16–29</span> A <code>@dataclass</code>, not a Pydantic model: internal data, nothing to validate. <code>row_lines</code> runs in step with <code>rows</code>: the line number of each row, so a duplicate can be reported by line. <code>lines_failed</code> is derived from <code>failed_lines</code>, so the two can never disagree.</li>
+  <li><span class="ln">L32–38</span> <code>Iterable[str]</code>: any lines, with or without their newline (a file keeps it, S3's iterator strips it; <code>json.loads</code> doesn't mind). One line at a time, never the whole file. <code>enumerate(..., start=1)</code> gives human line numbers.</li>
+  <li><span class="ln">L40–42</span> Blank lines aren't data and aren't counted.</li>
+  <li><span class="ln">L44–51</span> One bad line doesn't sink the file: record its number, log a warning (the number, not the content), continue.</li>
+  <li><span class="ln">L55</span> Valid JSON is not enough: an array, or a missing, <code>null</code> or empty ISIN, is rejected the same way.</li>
+  <li><span class="ln">L60–61</span> The whole original object is kept, unmodified, for the JSONB column, and its line number next to it.</li>
+  <li><span class="ln">L66–74</span> <code>find_duplicate_isins</code>: group line numbers by ISIN, keep those seen more than once, in file order. The reader still doesn't judge: the service applies the policy.</li>
 </ol>
 <p>Pure input → output with no database or HTTP, so it is tested with plain unit tests over fixture files.</p>
 
@@ -947,11 +1163,11 @@
 <span class="ln"> 69</span>      return conn.execute(query).mappings().one_or_none()
 <span class="ln"> 70</span>
 <span class="ln"> 71</span>
-<span class="ln"> 72</span>  def insert_job(conn: Connection, file_path: str, source: str) -&gt; UUID:
+<span class="ln"> 72</span>  def insert_job(conn: Connection, object_key: str, source: str) -&gt; UUID:
 <span class="ln"> 73</span>      &quot;&quot;&quot;A new job in status queued. Return its id.&quot;&quot;&quot;
 <span class="ln"> 74</span>      stmt = (
 <span class="ln"> 75</span>          insert(IngestJob)
-<span class="ln"> 76</span>          .values(file_path=file_path, source=source, status=&quot;queued&quot;)
+<span class="ln"> 76</span>          .values(object_key=object_key, source=source, status=&quot;queued&quot;)
 <span class="ln"> 77</span>          .returning(IngestJob.id)
 <span class="ln"> 78</span>      )
 <span class="ln"> 79</span>      return conn.execute(stmt).scalar_one()
@@ -962,7 +1178,7 @@
 <span class="ln"> 84</span>      query = select(
 <span class="ln"> 85</span>          IngestJob.id.label(&quot;job_id&quot;),
 <span class="ln"> 86</span>          IngestJob.source,
-<span class="ln"> 87</span>          IngestJob.file_path,
+<span class="ln"> 87</span>          IngestJob.object_key,
 <span class="ln"> 88</span>          IngestJob.status,
 <span class="ln"> 89</span>          IngestJob.rows_total,
 <span class="ln"> 90</span>          IngestJob.rows_processed,
@@ -1011,28 +1227,28 @@
 <span class="ln"> 12</span>
 <span class="ln"> 13</span>  import logging
 <span class="ln"> 14</span>  import time
-<span class="ln"> 15</span>  from pathlib import Path
-<span class="ln"> 16</span>  from uuid import UUID
-<span class="ln"> 17</span>
-<span class="ln"> 18</span>  from sqlalchemy import Connection, Engine
-<span class="ln"> 19</span>  from sqlalchemy.exc import IntegrityError
-<span class="ln"> 20</span>
-<span class="ln"> 21</span>  from app.core.errors import DomainError
-<span class="ln"> 22</span>  from app.instrument import repository
-<span class="ln"> 23</span>  from app.instrument.errors import (
-<span class="ln"> 24</span>      DuplicateInFile,
-<span class="ln"> 25</span>      DuplicateInstrument,
-<span class="ln"> 26</span>      IngestJobNotFound,
-<span class="ln"> 27</span>      InputFileNotFound,
-<span class="ln"> 28</span>      InstrumentNotFound,
-<span class="ln"> 29</span>  )
-<span class="ln"> 30</span>  from app.instrument.reader import ReadResult, find_duplicate_isins, read_jsonl
-<span class="ln"> 31</span>  from app.instrument.schemas import (
-<span class="ln"> 32</span>      IngestAccepted,
-<span class="ln"> 33</span>      IngestResult,
-<span class="ln"> 34</span>      StoredIngestJob,
-<span class="ln"> 35</span>      StoredInstrument,
-<span class="ln"> 36</span>  )
+<span class="ln"> 15</span>  from uuid import UUID
+<span class="ln"> 16</span>
+<span class="ln"> 17</span>  from sqlalchemy import Connection, Engine
+<span class="ln"> 18</span>  from sqlalchemy.exc import IntegrityError
+<span class="ln"> 19</span>
+<span class="ln"> 20</span>  from app.core.errors import DomainError
+<span class="ln"> 21</span>  from app.instrument import repository
+<span class="ln"> 22</span>  from app.instrument.errors import (
+<span class="ln"> 23</span>      DuplicateInFile,
+<span class="ln"> 24</span>      DuplicateInstrument,
+<span class="ln"> 25</span>      IngestJobNotFound,
+<span class="ln"> 26</span>      InputObjectNotFound,
+<span class="ln"> 27</span>      InstrumentNotFound,
+<span class="ln"> 28</span>  )
+<span class="ln"> 29</span>  from app.instrument.reader import ReadResult, find_duplicate_isins, read_jsonl
+<span class="ln"> 30</span>  from app.instrument.schemas import (
+<span class="ln"> 31</span>      IngestAccepted,
+<span class="ln"> 32</span>      IngestResult,
+<span class="ln"> 33</span>      StoredIngestJob,
+<span class="ln"> 34</span>      StoredInstrument,
+<span class="ln"> 35</span>  )
+<span class="ln"> 36</span>  from app.storage.base import FileSource
 <span class="ln"> 37</span>
 <span class="ln"> 38</span>  log = logging.getLogger(__name__)
 <span class="ln"> 39</span>
@@ -1042,202 +1258,214 @@
 <span class="ln"> 43</span>
 <span class="ln"> 44</span>
 <span class="ln"> 45</span>  class InstrumentService:
-<span class="ln"> 46</span>      # The engine is passed in, not imported: the app passes the real one,
-<span class="ln"> 47</span>      # integration tests pass one pointing at a throwaway container. Only the
-<span class="ln"> 48</span>      # outer methods use it; the inner ones work on the caller&#x27;s connection.
-<span class="ln"> 49</span>      def __init__(self, engine: Engine, delay_per_row: float = 0.0):
-<span class="ln"> 50</span>          self._engine = engine
-<span class="ln"> 51</span>          # Simulated slowness for the demo (a setting); 0 in tests.
-<span class="ln"> 52</span>          self._delay_per_row = delay_per_row
-<span class="ln"> 53</span>
-<span class="ln"> 54</span>      def ingest_file(self, file_path: str, source: str) -&gt; IngestResult:
-<span class="ln"> 55</span>          log.info(&quot;Ingest started: file=%s source=%s&quot;, file_path, source)
-<span class="ln"> 56</span>
-<span class="ln"> 57</span>          # Read and parse before opening the transaction, so a slow file
-<span class="ln"> 58</span>          # doesn&#x27;t hold a pooled connection and an open transaction.
-<span class="ln"> 59</span>          try:
-<span class="ln"> 60</span>              parsed = read_jsonl(file_path)
-<span class="ln"> 61</span>          except FileNotFoundError:
-<span class="ln"> 62</span>              log.error(&quot;File not found: %s&quot;, file_path)
-<span class="ln"> 63</span>              raise InputFileNotFound(file_path) from None
-<span class="ln"> 64</span>          self._reject_duplicates_in_file(parsed)
-<span class="ln"> 65</span>
-<span class="ln"> 66</span>          try:
-<span class="ln"> 67</span>              # One business action = one transaction, and this method is the
-<span class="ln"> 68</span>              # top of the action, so it owns it. begin() commits when the
-<span class="ln"> 69</span>              # block ends and rolls back if anything inside raises, so a
-<span class="ln"> 70</span>              # single duplicate rejects the whole batch.
-<span class="ln"> 71</span>              with self._engine.begin() as conn:
-<span class="ln"> 72</span>                  rows_inserted = self.ingest_rows(conn, parsed.rows, source)
-<span class="ln"> 73</span>          except DuplicateInstrument:
-<span class="ln"> 74</span>              # By now the rollback has already happened.
-<span class="ln"> 75</span>              log.error(&quot;Ingest rolled back, nothing inserted&quot;)
-<span class="ln"> 76</span>              raise
-<span class="ln"> 77</span>
-<span class="ln"> 78</span>          result = IngestResult(
-<span class="ln"> 79</span>              lines_read=parsed.lines_read,
-<span class="ln"> 80</span>              rows_inserted=rows_inserted,
-<span class="ln"> 81</span>              lines_failed=parsed.lines_failed,
-<span class="ln"> 82</span>          )
-<span class="ln"> 83</span>          log.info(&quot;Ingest finished: %s&quot;, result.model_dump())
-<span class="ln"> 84</span>          return result
-<span class="ln"> 85</span>
-<span class="ln"> 86</span>      def ingest_rows(self, conn: Connection, rows: list[dict], source: str) -&gt; int:
-<span class="ln"> 87</span>          &quot;&quot;&quot;Insert rows inside the caller&#x27;s transaction; never commits.
-<span class="ln"> 88</span>
-<span class="ln"> 89</span>          Raises DuplicateInstrument if any row clashes with a stored one. The
-<span class="ln"> 90</span>          caller&#x27;s transaction is still usable afterwards.
-<span class="ln"> 91</span>          &quot;&quot;&quot;
-<span class="ln"> 92</span>          if not rows:
-<span class="ln"> 93</span>              return 0
-<span class="ln"> 94</span>          try:
-<span class="ln"> 95</span>              # A savepoint, so a failure undoes only this insert. Without it
-<span class="ln"> 96</span>              # Postgres marks the whole transaction as aborted, and a caller
-<span class="ln"> 97</span>              # that catches the error could not run another statement.
-<span class="ln"> 98</span>              with conn.begin_nested():
-<span class="ln"> 99</span>                  # Policy: the whole file or nothing. Name the clashes (first
-<span class="ln">100</span>                  # five, in file order) so the vendor knows what to fix.
-<span class="ln">101</span>                  file_isins = [row[&quot;isin&quot;] for row in rows]
-<span class="ln">102</span>                  stored = set(repository.existing_isins(conn, source, file_isins))
-<span class="ln">103</span>                  if stored:
-<span class="ln">104</span>                      clashes = [isin for isin in file_isins if isin in stored]
-<span class="ln">105</span>                      log.warning(
-<span class="ln">106</span>                          &quot;Instruments already stored, nothing inserted: source=%s count=%d&quot;,
-<span class="ln">107</span>                          source, len(clashes),
-<span class="ln">108</span>                      )
-<span class="ln">109</span>                      raise DuplicateInstrument(source, clashes)
-<span class="ln">110</span>                  return repository.insert_instruments(conn, rows, source)
-<span class="ln">111</span>          except IntegrityError as exc:
-<span class="ln">112</span>              # Only duplicates become a domain error. Any other constraint
-<span class="ln">113</span>              # failure is a bug, and should surface as one (500).
-<span class="ln">114</span>              if getattr(exc.orig, &quot;sqlstate&quot;, None) != UNIQUE_VIOLATION:
-<span class="ln">115</span>                  raise
-<span class="ln">116</span>              # Another job inserted the same ISINs between our check and our
-<span class="ln">117</span>              # insert: the unique constraint is the final guard. Only the
-<span class="ln">118</span>              # savepoint is rolled back; the caller decides the rest. The raw
-<span class="ln">119</span>              # Postgres text goes to the log only.
-<span class="ln">120</span>              log.error(&quot;Duplicate instrument, savepoint rolled back: %s&quot;, exc.orig)
-<span class="ln">121</span>              raise DuplicateInstrument(source) from exc
-<span class="ln">122</span>
-<span class="ln">123</span>      def get_instrument(self, source: str, isin: str) -&gt; StoredInstrument:
-<span class="ln">124</span>          &quot;&quot;&quot;Raises InstrumentNotFound if there is no row for (source, isin).&quot;&quot;&quot;
-<span class="ln">125</span>          # connect(), not begin(): a single read has nothing to commit. The
-<span class="ln">126</span>          # connection still runs in a transaction, rolled back on close.
-<span class="ln">127</span>          with self._engine.connect() as conn:
-<span class="ln">128</span>              return self.get_instrument_in(conn, source, isin)
-<span class="ln">129</span>
-<span class="ln">130</span>      def get_instrument_in(
-<span class="ln">131</span>          self, conn: Connection, source: str, isin: str
-<span class="ln">132</span>      ) -&gt; StoredInstrument:
-<span class="ln">133</span>          &quot;&quot;&quot;get_instrument on the caller&#x27;s connection, so it also sees rows
-<span class="ln">134</span>          that transaction has written but not yet committed.&quot;&quot;&quot;
-<span class="ln">135</span>          row = repository.get_instrument(conn, source, isin)
-<span class="ln">136</span>          if row is None:
-<span class="ln">137</span>              raise InstrumentNotFound(source, isin)
-<span class="ln">138</span>          return StoredInstrument(**row)
-<span class="ln">139</span>
-<span class="ln">140</span>      def create_job(self, file_path: str, source: str) -&gt; IngestAccepted:
-<span class="ln">141</span>          &quot;&quot;&quot;Record a queued ingest job. Raises InputFileNotFound, creating nothing.&quot;&quot;&quot;
-<span class="ln">142</span>          # Checked up front so a typo gets a 404 now, not a failed job later.
-<span class="ln">143</span>          if not Path(file_path).is_file():
-<span class="ln">144</span>              log.error(&quot;File not found: %s&quot;, file_path)
-<span class="ln">145</span>              raise InputFileNotFound(file_path)
-<span class="ln">146</span>          with self._engine.begin() as conn:
-<span class="ln">147</span>              job_id = repository.insert_job(conn, file_path, source)
-<span class="ln">148</span>          log.info(&quot;Ingest job queued: job_id=%s file=%s source=%s&quot;, job_id, file_path, source)
-<span class="ln">149</span>          return IngestAccepted(job_id=job_id, status=&quot;queued&quot;)
-<span class="ln">150</span>
-<span class="ln">151</span>      def get_job(self, job_id: UUID) -&gt; StoredIngestJob:
-<span class="ln">152</span>          &quot;&quot;&quot;Raises IngestJobNotFound if there is no such job.&quot;&quot;&quot;
-<span class="ln">153</span>          with self._engine.connect() as conn:
-<span class="ln">154</span>              row = repository.get_job(conn, job_id)
-<span class="ln">155</span>          if row is None:
-<span class="ln">156</span>              raise IngestJobNotFound(job_id)
-<span class="ln">157</span>          return StoredIngestJob(**row)
-<span class="ln">158</span>
-<span class="ln">159</span>      def run_ingest_job(self, job_id: UUID) -&gt; None:
-<span class="ln">160</span>          &quot;&quot;&quot;Do the work of a queued job, recording status and progress.
-<span class="ln">161</span>
-<span class="ln">162</span>          Takes only the id and reads the rest from the row, so a queue consumer
-<span class="ln">163</span>          could call it unchanged. Never raises: every outcome ends up in the
-<span class="ln">164</span>          job row, because nobody is waiting on this call to hear about it.
-<span class="ln">165</span>          &quot;&quot;&quot;
-<span class="ln">166</span>          try:
-<span class="ln">167</span>              job = self.get_job(job_id)
-<span class="ln">168</span>          except IngestJobNotFound:
-<span class="ln">169</span>              log.error(&quot;Ingest job not found: job_id=%s&quot;, job_id)
-<span class="ln">170</span>              return
-<span class="ln">171</span>          try:
-<span class="ln">172</span>              # Slow work (reading, the per-row processing) runs outside any
-<span class="ln">173</span>              # transaction; each status change is its own short transaction,
-<span class="ln">174</span>              # committed at once so other connections can see it.
-<span class="ln">175</span>              parsed = read_jsonl(job.file_path)
-<span class="ln">176</span>              self._reject_duplicates_in_file(parsed)
-<span class="ln">177</span>              self._update(job_id, status=&quot;running&quot;, rows_total=len(parsed.rows))
-<span class="ln">178</span>              log.info(&quot;Ingest job running: job_id=%s rows=%d&quot;, job_id, len(parsed.rows))
-<span class="ln">179</span>              for done in range(1, len(parsed.rows) + 1):
-<span class="ln">180</span>                  time.sleep(self._delay_per_row)
-<span class="ln">181</span>                  self._update(job_id, rows_processed=done)
-<span class="ln">182</span>
-<span class="ln">183</span>              # The data and the final status in ONE transaction: the rows
-<span class="ln">184</span>              # exist if and only if the job says succeeded.
-<span class="ln">185</span>              with self._engine.begin() as conn:
-<span class="ln">186</span>                  self.ingest_rows(conn, parsed.rows, job.source)
-<span class="ln">187</span>                  repository.update_job(conn, job_id, status=&quot;succeeded&quot;)
-<span class="ln">188</span>              log.info(&quot;Ingest job succeeded: job_id=%s&quot;, job_id)
-<span class="ln">189</span>          except FileNotFoundError:
-<span class="ln">190</span>              # The file was there at create_job, and has gone since.
-<span class="ln">191</span>              self._fail(job_id, str(InputFileNotFound(job.file_path)))
-<span class="ln">192</span>          except DomainError as exc:
-<span class="ln">193</span>              # Expected outcomes (a duplicate): the data transaction has rolled
-<span class="ln">194</span>              # back; record why, in words a client may see.
-<span class="ln">195</span>              self._fail(job_id, str(exc))
-<span class="ln">196</span>          except Exception:
-<span class="ln">197</span>              # A bug: keep the traceback in the log, and still never leave the
-<span class="ln">198</span>              # job &quot;running&quot;.
-<span class="ln">199</span>              log.exception(&quot;Ingest job crashed: job_id=%s&quot;, job_id)
-<span class="ln">200</span>              self._fail(job_id, &quot;Unexpected error; see the server log&quot;)
-<span class="ln">201</span>
-<span class="ln">202</span>      @staticmethod
-<span class="ln">203</span>      def _reject_duplicates_in_file(parsed: ReadResult) -&gt; None:
-<span class="ln">204</span>          &quot;&quot;&quot;Policy: a repeated ISIN inside one file rejects the whole file.
-<span class="ln">205</span>
-<span class="ln">206</span>          Checked in Python, before any database work: the reader knows the
-<span class="ln">207</span>          line numbers, so the message can point at the lines to fix.
-<span class="ln">208</span>          &quot;&quot;&quot;
-<span class="ln">209</span>          clashes = find_duplicate_isins(parsed)
-<span class="ln">210</span>          if clashes:
-<span class="ln">211</span>              raise DuplicateInFile(clashes)
+<span class="ln"> 46</span>      # The engine and the file source are passed in, not imported: the app
+<span class="ln"> 47</span>      # passes the real ones, tests pass a throwaway database and a folder or a
+<span class="ln"> 48</span>      # MinIO bucket. Only the outer methods use them; the inner ones work on
+<span class="ln"> 49</span>      # the caller&#x27;s connection.
+<span class="ln"> 50</span>      def __init__(self, engine: Engine, files: FileSource, delay_per_row: float = 0.0):
+<span class="ln"> 51</span>          self._engine = engine
+<span class="ln"> 52</span>          self._files = files
+<span class="ln"> 53</span>          # Simulated slowness for the demo (a setting); 0 in tests.
+<span class="ln"> 54</span>          self._delay_per_row = delay_per_row
+<span class="ln"> 55</span>
+<span class="ln"> 56</span>      def ingest_file(self, object_key: str, source: str) -&gt; IngestResult:
+<span class="ln"> 57</span>          log.info(&quot;Ingest started: key=%s source=%s&quot;, object_key, source)
+<span class="ln"> 58</span>
+<span class="ln"> 59</span>          # Read and parse before opening the transaction, so a slow file
+<span class="ln"> 60</span>          # doesn&#x27;t hold a pooled connection and an open transaction.
+<span class="ln"> 61</span>          try:
+<span class="ln"> 62</span>              parsed = self._read(object_key)
+<span class="ln"> 63</span>          except FileNotFoundError:
+<span class="ln"> 64</span>              log.error(&quot;Object not found: %s&quot;, object_key)
+<span class="ln"> 65</span>              raise InputObjectNotFound(object_key) from None
+<span class="ln"> 66</span>          self._reject_duplicates_in_file(parsed)
+<span class="ln"> 67</span>
+<span class="ln"> 68</span>          try:
+<span class="ln"> 69</span>              # One business action = one transaction, and this method is the
+<span class="ln"> 70</span>              # top of the action, so it owns it. begin() commits when the
+<span class="ln"> 71</span>              # block ends and rolls back if anything inside raises, so a
+<span class="ln"> 72</span>              # single duplicate rejects the whole batch.
+<span class="ln"> 73</span>              with self._engine.begin() as conn:
+<span class="ln"> 74</span>                  rows_inserted = self.ingest_rows(conn, parsed.rows, source)
+<span class="ln"> 75</span>          except DuplicateInstrument:
+<span class="ln"> 76</span>              # By now the rollback has already happened.
+<span class="ln"> 77</span>              log.error(&quot;Ingest rolled back, nothing inserted&quot;)
+<span class="ln"> 78</span>              raise
+<span class="ln"> 79</span>
+<span class="ln"> 80</span>          result = IngestResult(
+<span class="ln"> 81</span>              lines_read=parsed.lines_read,
+<span class="ln"> 82</span>              rows_inserted=rows_inserted,
+<span class="ln"> 83</span>              lines_failed=parsed.lines_failed,
+<span class="ln"> 84</span>          )
+<span class="ln"> 85</span>          log.info(&quot;Ingest finished: %s&quot;, result.model_dump())
+<span class="ln"> 86</span>          return result
+<span class="ln"> 87</span>
+<span class="ln"> 88</span>      def ingest_rows(self, conn: Connection, rows: list[dict], source: str) -&gt; int:
+<span class="ln"> 89</span>          &quot;&quot;&quot;Insert rows inside the caller&#x27;s transaction; never commits.
+<span class="ln"> 90</span>
+<span class="ln"> 91</span>          Raises DuplicateInstrument if any row clashes with a stored one. The
+<span class="ln"> 92</span>          caller&#x27;s transaction is still usable afterwards.
+<span class="ln"> 93</span>          &quot;&quot;&quot;
+<span class="ln"> 94</span>          if not rows:
+<span class="ln"> 95</span>              return 0
+<span class="ln"> 96</span>          try:
+<span class="ln"> 97</span>              # A savepoint, so a failure undoes only this insert. Without it
+<span class="ln"> 98</span>              # Postgres marks the whole transaction as aborted, and a caller
+<span class="ln"> 99</span>              # that catches the error could not run another statement.
+<span class="ln">100</span>              with conn.begin_nested():
+<span class="ln">101</span>                  # Policy: the whole file or nothing. Name the clashes (first
+<span class="ln">102</span>                  # five, in file order) so the vendor knows what to fix.
+<span class="ln">103</span>                  file_isins = [row[&quot;isin&quot;] for row in rows]
+<span class="ln">104</span>                  stored = set(repository.existing_isins(conn, source, file_isins))
+<span class="ln">105</span>                  if stored:
+<span class="ln">106</span>                      clashes = [isin for isin in file_isins if isin in stored]
+<span class="ln">107</span>                      log.warning(
+<span class="ln">108</span>                          &quot;Instruments already stored, nothing inserted: source=%s count=%d&quot;,
+<span class="ln">109</span>                          source, len(clashes),
+<span class="ln">110</span>                      )
+<span class="ln">111</span>                      raise DuplicateInstrument(source, clashes)
+<span class="ln">112</span>                  return repository.insert_instruments(conn, rows, source)
+<span class="ln">113</span>          except IntegrityError as exc:
+<span class="ln">114</span>              # Only duplicates become a domain error. Any other constraint
+<span class="ln">115</span>              # failure is a bug, and should surface as one (500).
+<span class="ln">116</span>              if getattr(exc.orig, &quot;sqlstate&quot;, None) != UNIQUE_VIOLATION:
+<span class="ln">117</span>                  raise
+<span class="ln">118</span>              # Another job inserted the same ISINs between our check and our
+<span class="ln">119</span>              # insert: the unique constraint is the final guard. Only the
+<span class="ln">120</span>              # savepoint is rolled back; the caller decides the rest. The raw
+<span class="ln">121</span>              # Postgres text goes to the log only.
+<span class="ln">122</span>              log.error(&quot;Duplicate instrument, savepoint rolled back: %s&quot;, exc.orig)
+<span class="ln">123</span>              raise DuplicateInstrument(source) from exc
+<span class="ln">124</span>
+<span class="ln">125</span>      def get_instrument(self, source: str, isin: str) -&gt; StoredInstrument:
+<span class="ln">126</span>          &quot;&quot;&quot;Raises InstrumentNotFound if there is no row for (source, isin).&quot;&quot;&quot;
+<span class="ln">127</span>          # connect(), not begin(): a single read has nothing to commit. The
+<span class="ln">128</span>          # connection still runs in a transaction, rolled back on close.
+<span class="ln">129</span>          with self._engine.connect() as conn:
+<span class="ln">130</span>              return self.get_instrument_in(conn, source, isin)
+<span class="ln">131</span>
+<span class="ln">132</span>      def get_instrument_in(
+<span class="ln">133</span>          self, conn: Connection, source: str, isin: str
+<span class="ln">134</span>      ) -&gt; StoredInstrument:
+<span class="ln">135</span>          &quot;&quot;&quot;get_instrument on the caller&#x27;s connection, so it also sees rows
+<span class="ln">136</span>          that transaction has written but not yet committed.&quot;&quot;&quot;
+<span class="ln">137</span>          row = repository.get_instrument(conn, source, isin)
+<span class="ln">138</span>          if row is None:
+<span class="ln">139</span>              raise InstrumentNotFound(source, isin)
+<span class="ln">140</span>          return StoredInstrument(**row)
+<span class="ln">141</span>
+<span class="ln">142</span>      def create_job(self, object_key: str, source: str) -&gt; IngestAccepted:
+<span class="ln">143</span>          &quot;&quot;&quot;Record a queued ingest job. Raises InputObjectNotFound, creating nothing.&quot;&quot;&quot;
+<span class="ln">144</span>          # Checked up front so a typo gets a 422 now, not a failed job later.
+<span class="ln">145</span>          if not self._files.exists(object_key):
+<span class="ln">146</span>              log.error(&quot;Object not found: %s&quot;, object_key)
+<span class="ln">147</span>              raise InputObjectNotFound(object_key)
+<span class="ln">148</span>          with self._engine.begin() as conn:
+<span class="ln">149</span>              job_id = repository.insert_job(conn, object_key, source)
+<span class="ln">150</span>          log.info(&quot;Ingest job queued: job_id=%s key=%s source=%s&quot;, job_id, object_key, source)
+<span class="ln">151</span>          return IngestAccepted(job_id=job_id, status=&quot;queued&quot;)
+<span class="ln">152</span>
+<span class="ln">153</span>      def get_job(self, job_id: UUID) -&gt; StoredIngestJob:
+<span class="ln">154</span>          &quot;&quot;&quot;Raises IngestJobNotFound if there is no such job.&quot;&quot;&quot;
+<span class="ln">155</span>          with self._engine.connect() as conn:
+<span class="ln">156</span>              row = repository.get_job(conn, job_id)
+<span class="ln">157</span>          if row is None:
+<span class="ln">158</span>              raise IngestJobNotFound(job_id)
+<span class="ln">159</span>          return StoredIngestJob(**row)
+<span class="ln">160</span>
+<span class="ln">161</span>      def run_ingest_job(self, job_id: UUID) -&gt; None:
+<span class="ln">162</span>          &quot;&quot;&quot;Do the work of a queued job, recording status and progress.
+<span class="ln">163</span>
+<span class="ln">164</span>          Takes only the id and reads the rest from the row, so a queue consumer
+<span class="ln">165</span>          could call it unchanged. Never raises: every outcome ends up in the
+<span class="ln">166</span>          job row, because nobody is waiting on this call to hear about it.
+<span class="ln">167</span>          &quot;&quot;&quot;
+<span class="ln">168</span>          try:
+<span class="ln">169</span>              job = self.get_job(job_id)
+<span class="ln">170</span>          except IngestJobNotFound:
+<span class="ln">171</span>              log.error(&quot;Ingest job not found: job_id=%s&quot;, job_id)
+<span class="ln">172</span>              return
+<span class="ln">173</span>          try:
+<span class="ln">174</span>              # Slow work (reading, the per-row processing) runs outside any
+<span class="ln">175</span>              # transaction; each status change is its own short transaction,
+<span class="ln">176</span>              # committed at once so other connections can see it.
+<span class="ln">177</span>              parsed = self._read(job.object_key)
+<span class="ln">178</span>              self._reject_duplicates_in_file(parsed)
+<span class="ln">179</span>              self._update(job_id, status=&quot;running&quot;, rows_total=len(parsed.rows))
+<span class="ln">180</span>              log.info(&quot;Ingest job running: job_id=%s rows=%d&quot;, job_id, len(parsed.rows))
+<span class="ln">181</span>              for done in range(1, len(parsed.rows) + 1):
+<span class="ln">182</span>                  time.sleep(self._delay_per_row)
+<span class="ln">183</span>                  self._update(job_id, rows_processed=done)
+<span class="ln">184</span>
+<span class="ln">185</span>              # The data and the final status in ONE transaction: the rows
+<span class="ln">186</span>              # exist if and only if the job says succeeded.
+<span class="ln">187</span>              with self._engine.begin() as conn:
+<span class="ln">188</span>                  self.ingest_rows(conn, parsed.rows, job.source)
+<span class="ln">189</span>                  repository.update_job(conn, job_id, status=&quot;succeeded&quot;)
+<span class="ln">190</span>              log.info(&quot;Ingest job succeeded: job_id=%s&quot;, job_id)
+<span class="ln">191</span>          except FileNotFoundError:
+<span class="ln">192</span>              # The object was there at create_job, and has gone since.
+<span class="ln">193</span>              self._fail(job_id, str(InputObjectNotFound(job.object_key)))
+<span class="ln">194</span>          except DomainError as exc:
+<span class="ln">195</span>              # Expected outcomes (a duplicate): the data transaction has rolled
+<span class="ln">196</span>              # back; record why, in words a client may see.
+<span class="ln">197</span>              self._fail(job_id, str(exc))
+<span class="ln">198</span>          except Exception:
+<span class="ln">199</span>              # A bug: keep the traceback in the log, and still never leave the
+<span class="ln">200</span>              # job &quot;running&quot;.
+<span class="ln">201</span>              log.exception(&quot;Ingest job crashed: job_id=%s&quot;, job_id)
+<span class="ln">202</span>              self._fail(job_id, &quot;Unexpected error; see the server log&quot;)
+<span class="ln">203</span>
+<span class="ln">204</span>      def _read(self, object_key: str) -&gt; ReadResult:
+<span class="ln">205</span>          &quot;&quot;&quot;Stream and parse one object. Raises FileNotFoundError if missing.
+<span class="ln">206</span>
+<span class="ln">207</span>          Called before any transaction opens: reading may be slow (a large
+<span class="ln">208</span>          object, a network store), and must not hold a database connection.
+<span class="ln">209</span>          &quot;&quot;&quot;
+<span class="ln">210</span>          with self._files.open_lines(object_key) as lines:
+<span class="ln">211</span>              return read_jsonl(lines)
 <span class="ln">212</span>
-<span class="ln">213</span>      def _update(self, job_id: UUID, **values) -&gt; None:
-<span class="ln">214</span>          with self._engine.begin() as conn:
-<span class="ln">215</span>              repository.update_job(conn, job_id, **values)
+<span class="ln">213</span>      @staticmethod
+<span class="ln">214</span>      def _reject_duplicates_in_file(parsed: ReadResult) -&gt; None:
+<span class="ln">215</span>          &quot;&quot;&quot;Policy: a repeated ISIN inside one file rejects the whole file.
 <span class="ln">216</span>
-<span class="ln">217</span>      def _fail(self, job_id: UUID, error: str) -&gt; None:
-<span class="ln">218</span>          # A separate transaction from the failed work, so it can commit.
-<span class="ln">219</span>          log.warning(&quot;Ingest job failed: job_id=%s error=%s&quot;, job_id, error)
-<span class="ln">220</span>          try:
-<span class="ln">221</span>              self._update(job_id, status=&quot;failed&quot;, error=error)
-<span class="ln">222</span>          except Exception:
-<span class="ln">223</span>              log.exception(&quot;Could not mark ingest job failed: job_id=%s&quot;, job_id)</code></pre>
+<span class="ln">217</span>          Checked in Python, before any database work: the reader knows the
+<span class="ln">218</span>          line numbers, so the message can point at the lines to fix.
+<span class="ln">219</span>          &quot;&quot;&quot;
+<span class="ln">220</span>          clashes = find_duplicate_isins(parsed)
+<span class="ln">221</span>          if clashes:
+<span class="ln">222</span>              raise DuplicateInFile(clashes)
+<span class="ln">223</span>
+<span class="ln">224</span>      def _update(self, job_id: UUID, **values) -&gt; None:
+<span class="ln">225</span>          with self._engine.begin() as conn:
+<span class="ln">226</span>              repository.update_job(conn, job_id, **values)
+<span class="ln">227</span>
+<span class="ln">228</span>      def _fail(self, job_id: UUID, error: str) -&gt; None:
+<span class="ln">229</span>          # A separate transaction from the failed work, so it can commit.
+<span class="ln">230</span>          log.warning(&quot;Ingest job failed: job_id=%s error=%s&quot;, job_id, error)
+<span class="ln">231</span>          try:
+<span class="ln">232</span>              self._update(job_id, status=&quot;failed&quot;, error=error)
+<span class="ln">233</span>          except Exception:
+<span class="ln">234</span>              log.exception(&quot;Could not mark ingest job failed: job_id=%s&quot;, job_id)</code></pre>
 <ol class="lines">
-  <li><span class="ln">L6–10</span> The shape of every service method that touches the database: an <em>outer</em> method that owns the transaction and an <em>inner</em> one that runs on the caller's connection. <a href="layers.html#transactions">Writing each layer: who owns the transaction</a> explains why.</li>
+  <li><span class="ln">L6–10</span> The shape of every service method that touches the database: an <em>outer</em> method that owns the transaction and an <em>inner</em> one that runs on the caller's connection (<a href="layers.html#transactions">why</a>).</li>
   <li><span class="ln">L42</span> The SQLSTATE for a unique violation, named. Matching the code is stable; matching message text is not.</li>
-  <li><span class="ln">L49–52</span> The engine and the demo delay are constructor arguments, not imported: the app passes the real ones (from settings, in the router's provider), integration tests pass a test engine and no delay.</li>
-  <li><span class="ln">L54–84</span> <code>ingest_file</code>: the synchronous ingest, kept for a command-line job (<a href="recipes.html#job">recipe</a>) and its tests. Read first (<span class="ln">L59–63</span>), reject in-file duplicates (<span class="ln">L64</span>), then one transaction (<span class="ln">L71–72</span>).</li>
-  <li><span class="ln">L86</span> The inner write method: takes a <code>Connection</code> already in a transaction and never commits. Both <code>ingest_file</code> and <code>run_ingest_job</code> use it.</li>
-  <li><span class="ln">L98</span> <code>begin_nested()</code> issues a <code>SAVEPOINT</code>: a failure undoes only this block and the caller's transaction stays usable. Without it, Postgres would reject every later statement with "current transaction is aborted".</li>
-  <li><span class="ln">L99–109</span> <strong>The duplicate policy, stored clashes.</strong> Before inserting, ask which of the file's ISINs are already stored for the source; if any are, reject the whole file, naming the first five in file order (<a href="request-lifecycle.html#duplicates">why reject rather than skip or overwrite</a>).</li>
-  <li><span class="ln">L111–121</span> The final guard: two jobs can both pass the check before either inserts. Then the unique constraint fires (SQLSTATE 23505), and the result is the same domain error, naming only the source; the raw database text goes to the log. Any other constraint failure is a bug and is re-raised.</li>
-  <li><span class="ln">L123–138</span> The read, outer (<code>get_instrument</code>, its own connection) and inner (<code>get_instrument_in</code>, the caller's). "Not found" is a domain error, not <code>None</code>.</li>
-  <li><span class="ln">L140–149</span> <code>create_job</code>: check the file first, then insert the <code>queued</code> row and commit before the request returns.</li>
-  <li><span class="ln">L151–157</span> <code>get_job</code>: one row, or <code>IngestJobNotFound</code>. Both job endpoints and the stream use it.</li>
-  <li><span class="ln">L159–165</span> <code>run_ingest_job</code> takes only the id and reads the rest from the row. It never raises: nobody is waiting for its return value, so every outcome must end up in the row.</li>
-  <li><span class="ln">L175–181</span> Read the file outside any transaction; reject in-file duplicates before any database work (the job goes straight from <code>queued</code> to <code>failed</code>); then <code>running</code> with <code>rows_total</code>; then, per row, the demo delay and a progress update in its own short transaction.</li>
-  <li><span class="ln">L185–187</span> <strong>The data and the final status in one transaction</strong>: the rows exist if and only if the job says succeeded.</li>
-  <li><span class="ln">L189–200</span> Every failure ends the job <code>failed</code>: a vanished file, a domain error (its message is client-safe), or a bug (traceback logged, generic message stored).</li>
-  <li><span class="ln">L202–211</span> <code>_reject_duplicates_in_file</code>: the in-file half of the policy, in Python, with the reader's line numbers.</li>
-  <li><span class="ln">L217–223</span> <code>_fail</code> uses a new transaction, separate from the failed work, so it can commit.</li>
+  <li><span class="ln">L46–54</span> The engine, the file source and the demo delay are constructor arguments: the app passes the real ones (in the router's provider), tests pass a throwaway database and a folder or a MinIO bucket. The service never sees a path, a bucket or a client.</li>
+  <li><span class="ln">L56–86</span> <code>ingest_file</code>: the synchronous ingest, kept for a command-line job (<a href="recipes.html#job">recipe</a>) and its tests. Read the object (<span class="ln">L61–65</span>; a missing one is <code>InputObjectNotFound</code>), reject in-file duplicates (<span class="ln">L66</span>), then one transaction (<span class="ln">L73–74</span>).</li>
+  <li><span class="ln">L88</span> The inner write method: takes a <code>Connection</code> already in a transaction and never commits. Both <code>ingest_file</code> and <code>run_ingest_job</code> use it.</li>
+  <li><span class="ln">L100</span> <code>begin_nested()</code> issues a <code>SAVEPOINT</code>: a failure undoes only this block and the caller's transaction stays usable.</li>
+  <li><span class="ln">L101–111</span> <strong>The duplicate policy, stored clashes.</strong> Before inserting, ask which of the file's ISINs are already stored for the source; if any are, reject the whole file, naming the first five in file order (<a href="request-lifecycle.html#duplicates">why</a>).</li>
+  <li><span class="ln">L113–123</span> The final guard: two jobs can both pass the check before either inserts. Then the unique constraint fires (SQLSTATE 23505), and the result is the same domain error, naming only the source; the raw database text goes to the log.</li>
+  <li><span class="ln">L125–140</span> The read, outer (<code>get_instrument</code>, its own connection) and inner (<code>get_instrument_in</code>, the caller's).</li>
+  <li><span class="ln">L142–151</span> <code>create_job</code>: ask the file source whether the key exists (so a typo is a 422 now, not a failed job later), then insert the <code>queued</code> row and commit before the request returns.</li>
+  <li><span class="ln">L153–159</span> <code>get_job</code>: one row, or <code>IngestJobNotFound</code>.</li>
+  <li><span class="ln">L161–167</span> <code>run_ingest_job</code> takes only the id and reads the rest, the object key included, from the row. It never raises: every outcome must end up in the row.</li>
+  <li><span class="ln">L177–183</span> Stream and parse the object outside any transaction; reject in-file duplicates before any database work; then <code>running</code> with <code>rows_total</code>; then, per row, the demo delay and a progress update in its own short transaction.</li>
+  <li><span class="ln">L187–189</span> <strong>The data and the final status in one transaction</strong>: the rows exist if and only if the job says succeeded.</li>
+  <li><span class="ln">L191–202</span> Every failure ends the job <code>failed</code>: an object that vanished since <code>create_job</code>, a domain error (its message is client-safe), or a bug (traceback logged, generic message stored).</li>
+  <li><span class="ln">L204–211</span> <code>_read</code>: the one place that opens a file, through the file source, and hands the lines to the pure reader. Always called before a transaction opens: reading from S3 may be slow.</li>
+  <li><span class="ln">L213–222</span> <code>_reject_duplicates_in_file</code>: the in-file half of the duplicate policy.</li>
+  <li><span class="ln">L228–234</span> <code>_fail</code> uses a new transaction, separate from the failed work, so it can commit.</li>
 </ol>
 
 <h2 id="router">app/instrument/router.py: HTTP only</h2>
@@ -1269,125 +1497,128 @@
 <span class="ln"> 25</span>      StoredInstrument,
 <span class="ln"> 26</span>  )
 <span class="ln"> 27</span>  from app.instrument.service import InstrumentService
-<span class="ln"> 28</span>
-<span class="ln"> 29</span>  router = APIRouter(tags=[&quot;instrument&quot;])
-<span class="ln"> 30</span>
-<span class="ln"> 31</span>  # A stream ends once its job reaches one of these.
-<span class="ln"> 32</span>  FINISHED = {&quot;succeeded&quot;, &quot;failed&quot;}
-<span class="ln"> 33</span>  # Send a comment this often on a quiet stream, so proxies keep it open.
-<span class="ln"> 34</span>  KEEPALIVE_SECONDS = 15
-<span class="ln"> 35</span>
+<span class="ln"> 28</span>  from app.storage.factory import get_file_source
+<span class="ln"> 29</span>
+<span class="ln"> 30</span>  router = APIRouter(tags=[&quot;instrument&quot;])
+<span class="ln"> 31</span>
+<span class="ln"> 32</span>  # A stream ends once its job reaches one of these.
+<span class="ln"> 33</span>  FINISHED = {&quot;succeeded&quot;, &quot;failed&quot;}
+<span class="ln"> 34</span>  # Send a comment this often on a quiet stream, so proxies keep it open.
+<span class="ln"> 35</span>  KEEPALIVE_SECONDS = 15
 <span class="ln"> 36</span>
-<span class="ln"> 37</span>  # The service comes in through Depends rather than being built inside the
-<span class="ln"> 38</span>  # endpoint, so API tests can swap in a fake with app.dependency_overrides
-<span class="ln"> 39</span>  # and run without a database.
-<span class="ln"> 40</span>  def get_instrument_service() -&gt; InstrumentService:
-<span class="ln"> 41</span>      return InstrumentService(
-<span class="ln"> 42</span>          get_engine(), get_settings().ingest_simulated_delay_per_row_seconds
-<span class="ln"> 43</span>      )
-<span class="ln"> 44</span>
-<span class="ln"> 45</span>
-<span class="ln"> 46</span>  @router.post(&quot;/ingest&quot;, status_code=status.HTTP_202_ACCEPTED, response_model=IngestAccepted)
-<span class="ln"> 47</span>  def ingest(
-<span class="ln"> 48</span>      req: IngestRequest,
-<span class="ln"> 49</span>      response: Response,
-<span class="ln"> 50</span>      background_tasks: BackgroundTasks,
-<span class="ln"> 51</span>      service: Annotated[InstrumentService, Depends(get_instrument_service)],
-<span class="ln"> 52</span>  ) -&gt; IngestAccepted:
-<span class="ln"> 53</span>      # 202 Accepted: the job is recorded, the work happens after the response.
-<span class="ln"> 54</span>      accepted = service.create_job(req.file_path, req.source)
-<span class="ln"> 55</span>      # BackgroundTasks runs it in this process once the response is sent. It
-<span class="ln"> 56</span>      # only dispatches: the service does the work and records every outcome.
-<span class="ln"> 57</span>      background_tasks.add_task(service.run_ingest_job, accepted.job_id)
-<span class="ln"> 58</span>      response.headers[&quot;Location&quot;] = f&quot;/ingest/jobs/{accepted.job_id}&quot;
-<span class="ln"> 59</span>      return accepted
-<span class="ln"> 60</span>
-<span class="ln"> 61</span>
-<span class="ln"> 62</span>  @router.get(&quot;/ingest/jobs/{job_id}&quot;, response_model=StoredIngestJob)
-<span class="ln"> 63</span>  def get_ingest_job(
-<span class="ln"> 64</span>      job_id: UUID,
-<span class="ln"> 65</span>      service: Annotated[InstrumentService, Depends(get_instrument_service)],
-<span class="ln"> 66</span>  ) -&gt; StoredIngestJob:
-<span class="ln"> 67</span>      return service.get_job(job_id)
-<span class="ln"> 68</span>
-<span class="ln"> 69</span>
-<span class="ln"> 70</span>  # The process&#x27;s one LISTEN connection, started in the lifespan (app/main.py).
-<span class="ln"> 71</span>  def get_listener(request: Request) -&gt; Listener:
-<span class="ln"> 72</span>      return request.app.state.listener
-<span class="ln"> 73</span>
-<span class="ln"> 74</span>
-<span class="ln"> 75</span>  @router.get(&quot;/ingest/jobs/{job_id}/events&quot;)
-<span class="ln"> 76</span>  async def ingest_job_events(
-<span class="ln"> 77</span>      job_id: UUID,
-<span class="ln"> 78</span>      service: Annotated[InstrumentService, Depends(get_instrument_service)],
-<span class="ln"> 79</span>      listener: Annotated[Listener, Depends(get_listener)],
-<span class="ln"> 80</span>  ) -&gt; StreamingResponse:
-<span class="ln"> 81</span>      &quot;&quot;&quot;The job&#x27;s state as Server-Sent Events, until it succeeds or fails.&quot;&quot;&quot;
-<span class="ln"> 82</span>      # async def: the one exception to the project&#x27;s sync endpoints. A stream
-<span class="ln"> 83</span>      # stays open for the whole job; a sync generator would hold one of the
-<span class="ln"> 84</span>      # thread pool&#x27;s 40 threads per open browser tab. Async, a waiting stream
-<span class="ln"> 85</span>      # costs only a queue. The sync service still runs in the thread pool.
-<span class="ln"> 86</span>      key = str(job_id)
-<span class="ln"> 87</span>      # Subscribe FIRST, then read: a change committed between the two is then
-<span class="ln"> 88</span>      # still queued. Reading first could miss it and leave the page stale.
-<span class="ln"> 89</span>      queue = listener.subscribe(key)
-<span class="ln"> 90</span>      try:
-<span class="ln"> 91</span>          job = await run_in_threadpool(service.get_job, job_id)  # 404 if unknown
-<span class="ln"> 92</span>      except BaseException:
-<span class="ln"> 93</span>          listener.unsubscribe(key, queue)
-<span class="ln"> 94</span>          raise
-<span class="ln"> 95</span>
-<span class="ln"> 96</span>      async def events() -&gt; AsyncIterator[str]:
-<span class="ln"> 97</span>          nonlocal job
-<span class="ln"> 98</span>          try:
-<span class="ln"> 99</span>              yield format_event(job.model_dump_json())
-<span class="ln">100</span>              while job.status not in FINISHED:
-<span class="ln">101</span>                  try:
-<span class="ln">102</span>                      item = await asyncio.wait_for(queue.get(), KEEPALIVE_SECONDS)
-<span class="ln">103</span>                  except TimeoutError:
-<span class="ln">104</span>                      yield KEEPALIVE
-<span class="ln">105</span>                      continue
-<span class="ln">106</span>                  # Several notifications may be waiting; one fresh read
-<span class="ln">107</span>                  # covers them all.
-<span class="ln">108</span>                  while not queue.empty() and item is not CLOSED:
-<span class="ln">109</span>                      item = queue.get_nowait()
-<span class="ln">110</span>                  if item is CLOSED:
-<span class="ln">111</span>                      return
-<span class="ln">112</span>                  job = await run_in_threadpool(service.get_job, job_id)
-<span class="ln">113</span>                  yield format_event(job.model_dump_json())
-<span class="ln">114</span>          finally:
-<span class="ln">115</span>              listener.unsubscribe(key, queue)
-<span class="ln">116</span>
-<span class="ln">117</span>      # X-Accel-Buffering: no tells nginx to pass events through at once
-<span class="ln">118</span>      # instead of buffering the response.
-<span class="ln">119</span>      return StreamingResponse(
-<span class="ln">120</span>          events(),
-<span class="ln">121</span>          media_type=&quot;text/event-stream&quot;,
-<span class="ln">122</span>          headers={&quot;Cache-Control&quot;: &quot;no-cache&quot;, &quot;X-Accel-Buffering&quot;: &quot;no&quot;},
-<span class="ln">123</span>      )
-<span class="ln">124</span>
-<span class="ln">125</span>
-<span class="ln">126</span>  @router.get(&quot;/instruments/{source}/{isin}&quot;, response_model=StoredInstrument)
-<span class="ln">127</span>  def get_instrument(
-<span class="ln">128</span>      source: str,
-<span class="ln">129</span>      isin: str,
-<span class="ln">130</span>      service: Annotated[InstrumentService, Depends(get_instrument_service)],
-<span class="ln">131</span>  ) -&gt; StoredInstrument:
-<span class="ln">132</span>      return service.get_instrument(source, isin)</code></pre>
+<span class="ln"> 37</span>
+<span class="ln"> 38</span>  # The service comes in through Depends rather than being built inside the
+<span class="ln"> 39</span>  # endpoint, so API tests can swap in a fake with app.dependency_overrides
+<span class="ln"> 40</span>  # and run without a database.
+<span class="ln"> 41</span>  def get_instrument_service() -&gt; InstrumentService:
+<span class="ln"> 42</span>      return InstrumentService(
+<span class="ln"> 43</span>          get_engine(),
+<span class="ln"> 44</span>          get_file_source(),
+<span class="ln"> 45</span>          get_settings().ingest_simulated_delay_per_row_seconds,
+<span class="ln"> 46</span>      )
+<span class="ln"> 47</span>
+<span class="ln"> 48</span>
+<span class="ln"> 49</span>  @router.post(&quot;/ingest&quot;, status_code=status.HTTP_202_ACCEPTED, response_model=IngestAccepted)
+<span class="ln"> 50</span>  def ingest(
+<span class="ln"> 51</span>      req: IngestRequest,
+<span class="ln"> 52</span>      response: Response,
+<span class="ln"> 53</span>      background_tasks: BackgroundTasks,
+<span class="ln"> 54</span>      service: Annotated[InstrumentService, Depends(get_instrument_service)],
+<span class="ln"> 55</span>  ) -&gt; IngestAccepted:
+<span class="ln"> 56</span>      # 202 Accepted: the job is recorded, the work happens after the response.
+<span class="ln"> 57</span>      accepted = service.create_job(req.object_key, req.source)
+<span class="ln"> 58</span>      # BackgroundTasks runs it in this process once the response is sent. It
+<span class="ln"> 59</span>      # only dispatches: the service does the work and records every outcome.
+<span class="ln"> 60</span>      background_tasks.add_task(service.run_ingest_job, accepted.job_id)
+<span class="ln"> 61</span>      response.headers[&quot;Location&quot;] = f&quot;/ingest/jobs/{accepted.job_id}&quot;
+<span class="ln"> 62</span>      return accepted
+<span class="ln"> 63</span>
+<span class="ln"> 64</span>
+<span class="ln"> 65</span>  @router.get(&quot;/ingest/jobs/{job_id}&quot;, response_model=StoredIngestJob)
+<span class="ln"> 66</span>  def get_ingest_job(
+<span class="ln"> 67</span>      job_id: UUID,
+<span class="ln"> 68</span>      service: Annotated[InstrumentService, Depends(get_instrument_service)],
+<span class="ln"> 69</span>  ) -&gt; StoredIngestJob:
+<span class="ln"> 70</span>      return service.get_job(job_id)
+<span class="ln"> 71</span>
+<span class="ln"> 72</span>
+<span class="ln"> 73</span>  # The process&#x27;s one LISTEN connection, started in the lifespan (app/main.py).
+<span class="ln"> 74</span>  def get_listener(request: Request) -&gt; Listener:
+<span class="ln"> 75</span>      return request.app.state.listener
+<span class="ln"> 76</span>
+<span class="ln"> 77</span>
+<span class="ln"> 78</span>  @router.get(&quot;/ingest/jobs/{job_id}/events&quot;)
+<span class="ln"> 79</span>  async def ingest_job_events(
+<span class="ln"> 80</span>      job_id: UUID,
+<span class="ln"> 81</span>      service: Annotated[InstrumentService, Depends(get_instrument_service)],
+<span class="ln"> 82</span>      listener: Annotated[Listener, Depends(get_listener)],
+<span class="ln"> 83</span>  ) -&gt; StreamingResponse:
+<span class="ln"> 84</span>      &quot;&quot;&quot;The job&#x27;s state as Server-Sent Events, until it succeeds or fails.&quot;&quot;&quot;
+<span class="ln"> 85</span>      # async def: the one exception to the project&#x27;s sync endpoints. A stream
+<span class="ln"> 86</span>      # stays open for the whole job; a sync generator would hold one of the
+<span class="ln"> 87</span>      # thread pool&#x27;s 40 threads per open browser tab. Async, a waiting stream
+<span class="ln"> 88</span>      # costs only a queue. The sync service still runs in the thread pool.
+<span class="ln"> 89</span>      key = str(job_id)
+<span class="ln"> 90</span>      # Subscribe FIRST, then read: a change committed between the two is then
+<span class="ln"> 91</span>      # still queued. Reading first could miss it and leave the page stale.
+<span class="ln"> 92</span>      queue = listener.subscribe(key)
+<span class="ln"> 93</span>      try:
+<span class="ln"> 94</span>          job = await run_in_threadpool(service.get_job, job_id)  # 404 if unknown
+<span class="ln"> 95</span>      except BaseException:
+<span class="ln"> 96</span>          listener.unsubscribe(key, queue)
+<span class="ln"> 97</span>          raise
+<span class="ln"> 98</span>
+<span class="ln"> 99</span>      async def events() -&gt; AsyncIterator[str]:
+<span class="ln">100</span>          nonlocal job
+<span class="ln">101</span>          try:
+<span class="ln">102</span>              yield format_event(job.model_dump_json())
+<span class="ln">103</span>              while job.status not in FINISHED:
+<span class="ln">104</span>                  try:
+<span class="ln">105</span>                      item = await asyncio.wait_for(queue.get(), KEEPALIVE_SECONDS)
+<span class="ln">106</span>                  except TimeoutError:
+<span class="ln">107</span>                      yield KEEPALIVE
+<span class="ln">108</span>                      continue
+<span class="ln">109</span>                  # Several notifications may be waiting; one fresh read
+<span class="ln">110</span>                  # covers them all.
+<span class="ln">111</span>                  while not queue.empty() and item is not CLOSED:
+<span class="ln">112</span>                      item = queue.get_nowait()
+<span class="ln">113</span>                  if item is CLOSED:
+<span class="ln">114</span>                      return
+<span class="ln">115</span>                  job = await run_in_threadpool(service.get_job, job_id)
+<span class="ln">116</span>                  yield format_event(job.model_dump_json())
+<span class="ln">117</span>          finally:
+<span class="ln">118</span>              listener.unsubscribe(key, queue)
+<span class="ln">119</span>
+<span class="ln">120</span>      # X-Accel-Buffering: no tells nginx to pass events through at once
+<span class="ln">121</span>      # instead of buffering the response.
+<span class="ln">122</span>      return StreamingResponse(
+<span class="ln">123</span>          events(),
+<span class="ln">124</span>          media_type=&quot;text/event-stream&quot;,
+<span class="ln">125</span>          headers={&quot;Cache-Control&quot;: &quot;no-cache&quot;, &quot;X-Accel-Buffering&quot;: &quot;no&quot;},
+<span class="ln">126</span>      )
+<span class="ln">127</span>
+<span class="ln">128</span>
+<span class="ln">129</span>  @router.get(&quot;/instruments/{source}/{isin}&quot;, response_model=StoredInstrument)
+<span class="ln">130</span>  def get_instrument(
+<span class="ln">131</span>      source: str,
+<span class="ln">132</span>      isin: str,
+<span class="ln">133</span>      service: Annotated[InstrumentService, Depends(get_instrument_service)],
+<span class="ln">134</span>  ) -&gt; StoredInstrument:
+<span class="ln">135</span>      return service.get_instrument(source, isin)</code></pre>
 <ol class="lines">
   <li><span class="ln">L1–6</span> The docstring states the rule: no <code>try/except</code> for domain errors here.</li>
-  <li><span class="ln">L29</span> One <code>APIRouter</code> per feature; <code>tags</code> groups its routes in <code>/docs</code>.</li>
-  <li><span class="ln">L40–43</span> The dependency provider: the shared engine plus the demo delay from settings. Tests replace this exact function through <code>app.dependency_overrides</code> (<a href="dependency-injection.html">Dependency injection</a>).</li>
-  <li><span class="ln">L46</span> <code>status_code=202</code>: Accepted. The request is valid and recorded; the work hasn't happened yet.</li>
-  <li><span class="ln">L49–50</span> Two parameters FastAPI recognises by type: <code>Response</code> (to set a header) and <code>BackgroundTasks</code> (work to run after the response is sent).</li>
-  <li><span class="ln">L54–59</span> Create the job (404 if the file is missing; the handler maps it), schedule the run, point <code>Location</code> at the job, return. BackgroundTasks only dispatches; the service records every outcome.</li>
-  <li><span class="ln">L62–67</span> <code>job_id: UUID</code>: FastAPI validates the path segment, so a malformed id is a 422 before the service runs.</li>
-  <li><span class="ln">L71–72</span> The listener is per process, created in the lifespan and kept on <code>app.state</code>. A provider function makes it replaceable in tests, like the service.</li>
-  <li><span class="ln">L76</span> <code>async def</code>: the one exception to sync endpoints (<span class="ln">L82–85</span> says why). Blocking work still goes to the thread pool via <code>run_in_threadpool</code>.</li>
-  <li><span class="ln">L89–94</span> <strong>Subscribe, then read.</strong> In the other order, a change committed between the read and the subscribe would be missed. If the read fails (404), unsubscribe before the error propagates.</li>
-  <li><span class="ln">L96–115</span> The event generator: send the current state, then wait for a notification (or send a keepalive after 15 s), merge any others already waiting into one fresh read, send it, and stop at <code>succeeded</code>/<code>failed</code> or when the listener closes. <code>finally</code> always unsubscribes, also when the browser disconnects.</li>
-  <li><span class="ln">L119–123</span> <code>StreamingResponse</code> with <code>text/event-stream</code>. <code>X-Accel-Buffering: no</code> makes nginx pass each event through at once.</li>
-  <li><span class="ln">L126–132</span> The instrument read: plain <code>def</code>, one service call, so it runs in the thread pool and may block on the database (<a href="uvicorn.html">uvicorn and ASGI</a>).</li>
+  <li><span class="ln">L30</span> One <code>APIRouter</code> per feature; <code>tags</code> groups its routes in <code>/docs</code>.</li>
+  <li><span class="ln">L41–46</span> The dependency provider: the shared engine, the process's file source (<code>get_file_source()</code>: S3 in Compose) and the demo delay. Tests replace this exact function through <code>app.dependency_overrides</code> (<a href="dependency-injection.html">Dependency injection</a>).</li>
+  <li><span class="ln">L49</span> <code>status_code=202</code>: Accepted. The request is valid and recorded; the work hasn't happened yet.</li>
+  <li><span class="ln">L52–53</span> Two parameters FastAPI recognises by type: <code>Response</code> (to set a header) and <code>BackgroundTasks</code> (work to run after the response is sent).</li>
+  <li><span class="ln">L57–62</span> Create the job from the request's object key (a missing object is a 422 through the handler), schedule the run, point <code>Location</code> at the job, return.</li>
+  <li><span class="ln">L65–70</span> <code>job_id: UUID</code>: FastAPI validates the path segment, so a malformed id is a 422 before the service runs.</li>
+  <li><span class="ln">L74–75</span> The listener is per process, created in the lifespan and kept on <code>app.state</code>. A provider function makes it replaceable in tests.</li>
+  <li><span class="ln">L79</span> <code>async def</code>: the one exception to sync endpoints (<span class="ln">L85–88</span> says why).</li>
+  <li><span class="ln">L92–97</span> <strong>Subscribe, then read.</strong> In the other order, a change committed between the read and the subscribe would be missed. If the read fails (404), unsubscribe before the error propagates.</li>
+  <li><span class="ln">L99–118</span> The event generator: send the current state, then wait for a notification (or send a keepalive after 15 s), merge any others already waiting into one fresh read, send it, and stop at <code>succeeded</code>/<code>failed</code> or when the listener closes.</li>
+  <li><span class="ln">L122–126</span> <code>StreamingResponse</code> with <code>text/event-stream</code>. <code>X-Accel-Buffering: no</code> makes nginx pass each event through at once.</li>
+  <li><span class="ln">L129–135</span> The instrument read: plain <code>def</code>, one service call.</li>
 </ol>
 
 <h2 id="main">app/main.py: the entry point</h2>
@@ -1535,7 +1766,7 @@
 <span class="ln"> 6</span>  export interface IngestJob {
 <span class="ln"> 7</span>    job_id: string;
 <span class="ln"> 8</span>    source: string;
-<span class="ln"> 9</span>    file_path: string;
+<span class="ln"> 9</span>    object_key: string; // where the file is in the vendor-file store
 <span class="ln">10</span>    status: JobStatus;
 <span class="ln">11</span>    rows_total: number | null; // null until the file has been parsed
 <span class="ln">12</span>    rows_processed: number;
@@ -1547,11 +1778,11 @@
 <span class="ln">18</span>    status === &quot;succeeded&quot; || status === &quot;failed&quot;;
 <span class="ln">19</span>
 <span class="ln">20</span>  /** POST /ingest. Resolves to the new job&#x27;s id; rejects with the API&#x27;s detail. */
-<span class="ln">21</span>  export async function startIngest(filePath: string, source: string): Promise&lt;string&gt; {
+<span class="ln">21</span>  export async function startIngest(objectKey: string, source: string): Promise&lt;string&gt; {
 <span class="ln">22</span>    const response = await fetch(&quot;/ingest&quot;, {
 <span class="ln">23</span>      method: &quot;POST&quot;,
 <span class="ln">24</span>      headers: { &quot;Content-Type&quot;: &quot;application/json&quot; },
-<span class="ln">25</span>      body: JSON.stringify({ file_path: filePath, source }),
+<span class="ln">25</span>      body: JSON.stringify({ object_key: objectKey, source }),
 <span class="ln">26</span>    });
 <span class="ln">27</span>    const body = await response.json();
 <span class="ln">28</span>    if (!response.ok) {
@@ -1754,14 +1985,14 @@
 <span class="ln">29</span>              raise self.error
 <span class="ln">30</span>          return self.result
 <span class="ln">31</span>
-<span class="ln">32</span>      def ingest_file(self, file_path, source):
-<span class="ln">33</span>          return self._answer(file_path, source)
+<span class="ln">32</span>      def ingest_file(self, object_key, source):
+<span class="ln">33</span>          return self._answer(object_key, source)
 <span class="ln">34</span>
 <span class="ln">35</span>      def get_instrument(self, source, isin):
 <span class="ln">36</span>          return self._answer(source, isin)
 <span class="ln">37</span>
-<span class="ln">38</span>      def create_job(self, file_path, source):
-<span class="ln">39</span>          return self._answer(file_path, source)
+<span class="ln">38</span>      def create_job(self, object_key, source):
+<span class="ln">39</span>          return self._answer(object_key, source)
 <span class="ln">40</span>
 <span class="ln">41</span>      def get_job(self, job_id):
 <span class="ln">42</span>          # job_states: successive answers, for a job that changes between reads.
@@ -1795,64 +2026,109 @@
   <li><span class="ln">L59</span> The override: whenever FastAPI would call <code>get_instrument_service</code>, it calls the lambda and gets the fake.</li>
   <li><span class="ln">L60–62</span> <code>yield</code> the client to the test, then clear overrides even if the test failed, because the app object is shared.</li>
 </ol>
-<p class="file"><code>tests/integration/conftest.py, lines 22–73</code></p>
-<pre class="listing"><code><span class="ln">22</span>  @pytest.fixture(scope=&quot;session&quot;)
-<span class="ln">23</span>  def postgres_url():
-<span class="ln">24</span>      # Same major version as docker-compose.yml. driver=&quot;psycopg&quot; makes the URL
-<span class="ln">25</span>      # postgresql+psycopg://..., matching the app&#x27;s driver.
-<span class="ln">26</span>      with PostgresContainer(&quot;postgres:16&quot;, driver=&quot;psycopg&quot;) as pg:
-<span class="ln">27</span>          yield pg.get_connection_url()
-<span class="ln">28</span>      # Leaving the `with` block stops and removes the container.
-<span class="ln">29</span>
-<span class="ln">30</span>
-<span class="ln">31</span>  @pytest.fixture(scope=&quot;session&quot;)
-<span class="ln">32</span>  def alembic_config(postgres_url):
-<span class="ln">33</span>      &quot;&quot;&quot;Alembic config pointing at the test container.&quot;&quot;&quot;
-<span class="ln">34</span>      # alembic/env.py reads DATABASE_URL through Settings, exactly as in
-<span class="ln">35</span>      # production. So point the env var at the container and clear the
-<span class="ln">36</span>      # Settings cache, which still holds the dummy URL from tests/conftest.py.
-<span class="ln">37</span>      with pytest.MonkeyPatch.context() as mp:
-<span class="ln">38</span>          mp.setenv(&quot;DATABASE_URL&quot;, postgres_url)
-<span class="ln">39</span>          get_settings.cache_clear()
-<span class="ln">40</span>
-<span class="ln">41</span>          cfg = Config(str(PROJECT_ROOT / &quot;alembic.ini&quot;))
-<span class="ln">42</span>          # Don&#x27;t let env.py call setup_logging(): it would replace pytest&#x27;s
-<span class="ln">43</span>          # log-capture handlers.
-<span class="ln">44</span>          cfg.attributes[&quot;configure_logging&quot;] = False
-<span class="ln">45</span>          yield cfg
-<span class="ln">46</span>
-<span class="ln">47</span>      get_settings.cache_clear()
-<span class="ln">48</span>
-<span class="ln">49</span>
-<span class="ln">50</span>  @pytest.fixture(scope=&quot;session&quot;)
-<span class="ln">51</span>  def engine(postgres_url, alembic_config):
-<span class="ln">52</span>      # Migrate once for the whole session: the same command the container
-<span class="ln">53</span>      # runs on startup.
-<span class="ln">54</span>      command.upgrade(alembic_config, &quot;head&quot;)
-<span class="ln">55</span>
-<span class="ln">56</span>      engine = create_engine(postgres_url)
-<span class="ln">57</span>      yield engine
-<span class="ln">58</span>      engine.dispose()
-<span class="ln">59</span>
-<span class="ln">60</span>
-<span class="ln">61</span>  @pytest.fixture
-<span class="ln">62</span>  def clean_engine(engine):
-<span class="ln">63</span>      &quot;&quot;&quot;The session engine, with every table emptied before the test.
-<span class="ln">64</span>
-<span class="ln">65</span>      Truncating *before* (not after) means a test that crashed half-way can&#x27;t
-<span class="ln">66</span>      leave rows behind for the next one. RESTART IDENTITY resets ids, so tests
-<span class="ln">67</span>      see the same ids whatever order they run in. Tables come from the shared
-<span class="ln">68</span>      MetaData (Base.metadata), so new features are covered automatically.
-<span class="ln">69</span>      &quot;&quot;&quot;
-<span class="ln">70</span>      tables = &quot;, &quot;.join(t.name for t in Base.metadata.sorted_tables)
-<span class="ln">71</span>      with engine.begin() as conn:
-<span class="ln">72</span>          conn.execute(text(f&quot;TRUNCATE {tables} RESTART IDENTITY CASCADE&quot;))
-<span class="ln">73</span>      return engine</code></pre>
+<p class="file"><code>tests/integration/conftest.py, lines 30–122</code></p>
+<pre class="listing"><code><span class="ln"> 30</span>  @pytest.fixture(scope=&quot;session&quot;)
+<span class="ln"> 31</span>  def postgres_url():
+<span class="ln"> 32</span>      # Same major version as docker-compose.yml. driver=&quot;psycopg&quot; makes the URL
+<span class="ln"> 33</span>      # postgresql+psycopg://..., matching the app&#x27;s driver.
+<span class="ln"> 34</span>      with PostgresContainer(&quot;postgres:16&quot;, driver=&quot;psycopg&quot;) as pg:
+<span class="ln"> 35</span>          yield pg.get_connection_url()
+<span class="ln"> 36</span>      # Leaving the `with` block stops and removes the container.
+<span class="ln"> 37</span>
+<span class="ln"> 38</span>
+<span class="ln"> 39</span>  @pytest.fixture(scope=&quot;session&quot;)
+<span class="ln"> 40</span>  def alembic_config(postgres_url):
+<span class="ln"> 41</span>      &quot;&quot;&quot;Alembic config pointing at the test container.&quot;&quot;&quot;
+<span class="ln"> 42</span>      # alembic/env.py reads DATABASE_URL through Settings, exactly as in
+<span class="ln"> 43</span>      # production. So point the env var at the container and clear the
+<span class="ln"> 44</span>      # Settings cache, which still holds the dummy URL from tests/conftest.py.
+<span class="ln"> 45</span>      with pytest.MonkeyPatch.context() as mp:
+<span class="ln"> 46</span>          mp.setenv(&quot;DATABASE_URL&quot;, postgres_url)
+<span class="ln"> 47</span>          get_settings.cache_clear()
+<span class="ln"> 48</span>
+<span class="ln"> 49</span>          cfg = Config(str(PROJECT_ROOT / &quot;alembic.ini&quot;))
+<span class="ln"> 50</span>          # Don&#x27;t let env.py call setup_logging(): it would replace pytest&#x27;s
+<span class="ln"> 51</span>          # log-capture handlers.
+<span class="ln"> 52</span>          cfg.attributes[&quot;configure_logging&quot;] = False
+<span class="ln"> 53</span>          yield cfg
+<span class="ln"> 54</span>
+<span class="ln"> 55</span>      get_settings.cache_clear()
+<span class="ln"> 56</span>
+<span class="ln"> 57</span>
+<span class="ln"> 58</span>  @pytest.fixture(scope=&quot;session&quot;)
+<span class="ln"> 59</span>  def engine(postgres_url, alembic_config):
+<span class="ln"> 60</span>      # Migrate once for the whole session: the same command the container
+<span class="ln"> 61</span>      # runs on startup.
+<span class="ln"> 62</span>      command.upgrade(alembic_config, &quot;head&quot;)
+<span class="ln"> 63</span>
+<span class="ln"> 64</span>      engine = create_engine(postgres_url)
+<span class="ln"> 65</span>      yield engine
+<span class="ln"> 66</span>      engine.dispose()
+<span class="ln"> 67</span>
+<span class="ln"> 68</span>
+<span class="ln"> 69</span>  @pytest.fixture
+<span class="ln"> 70</span>  def clean_engine(engine):
+<span class="ln"> 71</span>      &quot;&quot;&quot;The session engine, with every table emptied before the test.
+<span class="ln"> 72</span>
+<span class="ln"> 73</span>      Truncating *before* (not after) means a test that crashed half-way can&#x27;t
+<span class="ln"> 74</span>      leave rows behind for the next one. RESTART IDENTITY resets ids, so tests
+<span class="ln"> 75</span>      see the same ids whatever order they run in. Tables come from the shared
+<span class="ln"> 76</span>      MetaData (Base.metadata), so new features are covered automatically.
+<span class="ln"> 77</span>      &quot;&quot;&quot;
+<span class="ln"> 78</span>      tables = &quot;, &quot;.join(t.name for t in Base.metadata.sorted_tables)
+<span class="ln"> 79</span>      with engine.begin() as conn:
+<span class="ln"> 80</span>          conn.execute(text(f&quot;TRUNCATE {tables} RESTART IDENTITY CASCADE&quot;))
+<span class="ln"> 81</span>      return engine
+<span class="ln"> 82</span>
+<span class="ln"> 83</span>
+<span class="ln"> 84</span>  @pytest.fixture
+<span class="ln"> 85</span>  def fixture_files():
+<span class="ln"> 86</span>      &quot;&quot;&quot;Object keys served from tests/fixtures/: &quot;instrument/valid.jsonl&quot;.&quot;&quot;&quot;
+<span class="ln"> 87</span>      return LocalFileSource(FIXTURES_DIR)
+<span class="ln"> 88</span>
+<span class="ln"> 89</span>
+<span class="ln"> 90</span>  @pytest.fixture(scope=&quot;session&quot;)
+<span class="ln"> 91</span>  def minio():
+<span class="ln"> 92</span>      # One MinIO container per session, like Postgres. The ROOT_* variables are
+<span class="ln"> 93</span>      # what current MinIO reads; testcontainers still sets the older names.
+<span class="ln"> 94</span>      container = (
+<span class="ln"> 95</span>          MinioContainer(MINIO_IMAGE, access_key=&quot;lab&quot;, secret_key=&quot;labsecret&quot;)
+<span class="ln"> 96</span>          .with_env(&quot;MINIO_ROOT_USER&quot;, &quot;lab&quot;)
+<span class="ln"> 97</span>          .with_env(&quot;MINIO_ROOT_PASSWORD&quot;, &quot;labsecret&quot;)
+<span class="ln"> 98</span>      )
+<span class="ln"> 99</span>      with container:
+<span class="ln">100</span>          yield container
+<span class="ln">101</span>
+<span class="ln">102</span>
+<span class="ln">103</span>  @pytest.fixture(scope=&quot;session&quot;)
+<span class="ln">104</span>  def s3_client(minio):
+<span class="ln">105</span>      # Built by the app&#x27;s own helper, so tests use the same client settings
+<span class="ln">106</span>      # (path-style addressing) as production code.
+<span class="ln">107</span>      config = minio.get_config()
+<span class="ln">108</span>      return make_s3_client(
+<span class="ln">109</span>          f&quot;http://{config[&#x27;endpoint&#x27;]}&quot;,
+<span class="ln">110</span>          aws_access_key_id=config[&quot;access_key&quot;],
+<span class="ln">111</span>          aws_secret_access_key=config[&quot;secret_key&quot;],
+<span class="ln">112</span>          region_name=&quot;us-east-1&quot;,
+<span class="ln">113</span>      )
+<span class="ln">114</span>
+<span class="ln">115</span>
+<span class="ln">116</span>  @pytest.fixture(scope=&quot;session&quot;)
+<span class="ln">117</span>  def s3_bucket(s3_client):
+<span class="ln">118</span>      &quot;&quot;&quot;A bucket holding every fixture file under the same key as locally.&quot;&quot;&quot;
+<span class="ln">119</span>      s3_client.create_bucket(Bucket=TEST_BUCKET)
+<span class="ln">120</span>      for path in FIXTURES_DIR.rglob(&quot;*.jsonl&quot;):
+<span class="ln">121</span>          s3_client.upload_file(str(path), TEST_BUCKET, path.relative_to(FIXTURES_DIR).as_posix())
+<span class="ln">122</span>      return TEST_BUCKET</code></pre>
 <ol class="lines">
-  <li><span class="ln">L22–28</span> Session-scoped: one PostgreSQL container for the whole run, removed at the end.</li>
-  <li><span class="ln">L37–39</span> Point <code>DATABASE_URL</code> at the container and clear the settings cache, so <code>alembic/env.py</code> reads the new URL exactly as it would in production. <span class="ln">L44</span> stops <code>env.py</code> from reconfiguring logging under pytest.</li>
-  <li><span class="ln">L50–58</span> Build the schema with the real migrations (<code>command.upgrade(..., "head")</code>), not <code>create_all</code>: the tests prove the migrations work too.</li>
-  <li><span class="ln">L61–73</span> Empty every table <em>before</em> each test. <code>RESTART IDENTITY</code> resets ids so results don't depend on test order; reading table names from <code>Base.metadata</code> means new tables are covered automatically.</li>
+  <li><span class="ln">L30–36</span> Session-scoped: one PostgreSQL container for the whole run, removed at the end.</li>
+  <li><span class="ln">L46–47</span> Point <code>DATABASE_URL</code> at the container and clear the settings cache, so <code>alembic/env.py</code> reads the new URL exactly as it would in production. <span class="ln">L52</span> stops <code>env.py</code> from reconfiguring logging under pytest.</li>
+  <li><span class="ln">L58–66</span> Build the schema with the real migrations (<code>command.upgrade(..., "head")</code>), not <code>create_all</code>: the tests prove the migrations work too.</li>
+  <li><span class="ln">L69–81</span> Empty every table <em>before</em> each test. <code>RESTART IDENTITY</code> resets ids so results don't depend on test order; reading table names from <code>Base.metadata</code> means new tables are covered automatically.</li>
+  <li><span class="ln">L84–87</span> <code>fixture_files</code>: a <code>LocalFileSource</code> over <code>tests/fixtures/</code>, so service tests use keys like <code>instrument/valid.jsonl</code>.</li>
+  <li><span class="ln">L90–100</span> One MinIO container per session, from the same pinned image as Compose. The <code>MINIO_ROOT_*</code> variables are what current MinIO reads.</li>
+  <li><span class="ln">L103–113</span> The boto3 client comes from the app's own <code>make_s3_client</code>, so tests use the same path-style settings as production.</li>
+  <li><span class="ln">L116–122</span> A bucket with every fixture file under the same key as locally, which is what lets the same contract tests run against both sources.</li>
 </ol>
 
 <h2>What to take away</h2>

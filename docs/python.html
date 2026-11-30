@@ -32,6 +32,7 @@
       <li><a href="walkthrough.html">Code walkthrough</a></li>
       <li><a href="request-lifecycle.html">Request lifecycle</a></li>
       <li><a href="data-model.html">Data model</a></li>
+      <li><a href="storage.html">File storage (S3)</a></li>
       <li><a href="api.html">API reference</a></li>
       <li class="part">Building</li>
       <li><a href="layers.html">Writing each layer</a></li>
@@ -102,7 +103,7 @@ get_engine.cache_clear()       # forget it (tests do this for get_settings)</cod
 
 <h2>Context managers: <code>with</code></h2>
 <p><code>with x as y:</code> calls setup code before the block and cleanup code after it, <em>even if the block raises</em>. It is how Python guarantees "always release this".</p>
-<pre><code>with open(file_path, encoding="utf-8") as f:   # file closed afterwards
+<pre><code>with open(path, encoding="utf-8") as f:        # file closed afterwards
     ...
 
 with self._engine.begin() as conn:             # transaction
@@ -121,7 +122,7 @@ with self._engine.begin() as conn:             # transaction
 
 <h2>Unpacking: <code>*</code> and <code>**</code></h2>
 <pre><code>StoredInstrument(**row)                  # row = {"isin": ..., "source": ...} -&gt; keyword arguments
-{**BODY, "file_path": "/data/nope.jsonl"}   # copy a dict, override one key (tests)
+{**BODY, "object_key": "instruments/nope.jsonl"}   # copy a dict, override one key (tests)
 {k: v for k, v in BODY.items() if k != missing}   # dict comprehension: copy without one key</code></pre>
 
 <h2>Exceptions</h2>
@@ -133,7 +134,7 @@ with self._engine.begin() as conn:             # transaction
 <ul>
   <li><strong>Custom exception classes</strong> name business situations. Callers catch them by type, not by parsing messages. <code>str(exc)</code> is the message passed to <code>super().__init__</code>; extra attributes carry data for callers.</li>
   <li><strong><code>raise New(...) from exc</code></strong> keeps the original as <code>__cause__</code>: the traceback shows both ("The above exception was the direct cause of…"). Used when converting <code>IntegrityError</code> to <code>DuplicateInstrument</code>.</li>
-  <li><strong><code>raise New(...) from None</code></strong> hides the original. Used for <code>FileNotFoundError</code> → <code>InputFileNotFound</code>, where the original adds nothing.</li>
+  <li><strong><code>raise New(...) from None</code></strong> hides the original. Used for <code>FileNotFoundError</code> → <code>InputObjectNotFound</code>, where the original adds nothing.</li>
   <li><strong>Catch narrowly.</strong> <code>except IntegrityError</code>, then check the SQLSTATE, then a bare <code>raise</code> re-raises anything that isn't a duplicate. Catching <code>Exception</code> broadly hides bugs; the only broad catch in this code is <code>/health</code>, whose job is to report "something is wrong".</li>
 </ul>
 
@@ -147,7 +148,7 @@ with self._engine.begin() as conn:             # transaction
 
 <h2>Logging calls</h2>
 <pre><code>log = logging.getLogger(__name__)              # once per module
-log.info("Ingest started: file=%s source=%s", file_path, source)</code></pre>
+log.info("Ingest started: key=%s source=%s", object_key, source)</code></pre>
 <p>Pass values as arguments rather than an f-string: the message is only formatted if the level is enabled, and log tools can group identical templates. The <a href="logging.html">Logging</a> page explains the whole system.</p>
 
 <h2>Further reading</h2>

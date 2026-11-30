@@ -32,6 +32,7 @@
       <li><a href="walkthrough.html">Code walkthrough</a></li>
       <li><a href="request-lifecycle.html">Request lifecycle</a></li>
       <li><a href="data-model.html">Data model</a></li>
+      <li><a href="storage.html">File storage (S3)</a></li>
       <li><a href="api.html">API reference</a></li>
       <li class="part">Building</li>
       <li><a href="layers.html" class="current" aria-current="page">Writing each layer</a></li>
@@ -265,11 +266,12 @@ class ThingNotFound(NotFound):
 <h3>The pattern</h3>
 <p>From <code>app/instrument/service.py</code>, shortened:</p>
 <pre><code>class InstrumentService:
-    def __init__(self, engine: Engine):
-        self._engine = engine                      # only the outer methods use it
+    def __init__(self, engine: Engine, files: FileSource):
+        self._engine = engine                      # only the outer methods use these
+        self._files = files
 
-    def ingest_file(self, file_path: str, source: str) -&gt; IngestResult:   # outer
-        parsed = read_jsonl(file_path)             # slow work first, no transaction yet
+    def ingest_file(self, object_key: str, source: str) -&gt; IngestResult:   # outer
+        parsed = self._read(object_key)            # slow work first (S3), no transaction yet
         with self._engine.begin() as conn:         # owns the transaction
             rows_inserted = self.ingest_rows(conn, parsed.rows, source)
         return IngestResult(...)                   # committed by now
@@ -313,8 +315,8 @@ commands ignored until end of transaction block</code></pre>
         self._engine = engine
         self._instruments = instruments            # injected, like the engine
 
-    def load_file(self, file_path: str, source: str) -&gt; PriceLoadResult:   # outer
-        parsed = read_price_file(file_path)         # slow work first
+    def load_file(self, object_key: str, source: str) -&gt; PriceLoadResult:  # outer
+        parsed = self._read_prices(object_key)      # slow work first: prices/... in the bucket
         with self._engine.begin() as conn:          # one transaction for the whole file
             created = self._instruments.ensure_instruments_in(conn, parsed.isins)
             inserted = self.add_price_rows(conn, source, parsed.rows)
@@ -361,9 +363,9 @@ def ingest(req: IngestRequest, service: ...) -&gt; IngestResult:
 
 <h3>The design</h3>
 <pre><code>app/core/errors.py         DomainError, NotFound, Conflict, InvalidInput     kinds: HTTP categories, not features
-app/instrument/errors.py   InputFileNotFound(NotFound)                        specific errors stay in their feature
+app/instrument/errors.py   InputObjectNotFound(InvalidInput)                  specific errors stay in their feature
                            InstrumentNotFound(NotFound)
-                           DuplicateInstrument(Conflict)
+                           DuplicateInstrument(Conflict), DuplicateInFile(InvalidInput)
 app/price/errors.py        PriceNotFound(NotFound), ... (later)
 app/main.py                @app.exception_handler(DomainError)                the one place that knows status codes</code></pre>
 
@@ -418,7 +420,7 @@ app/main.py                @app.exception_handler(DomainError)                th
   <figcaption>The service says what went wrong; the router doesn't look; the handler alone chooses the status. Only a bug reaches the 500 path.</figcaption>
 </figure>
 
-<p>The router after the change: each endpoint is a direct service call. (Since then <code>POST /ingest</code> creates a background job and answers 202, still without a <code>try/except</code>.)</p>
+<p>The router after the change: each endpoint is a direct service call. (Since then <code>POST /ingest</code> creates a background job from an object key and answers 202, still without a <code>try/except</code>.)</p>
 <pre><code>@router.post("/ingest", response_model=IngestResult)
 def ingest(req: IngestRequest, service: ...) -&gt; IngestResult:
     return service.ingest_file(req.file_path, req.source)</code></pre>
@@ -482,12 +484,12 @@ GET /ingest/jobs/3fe1d320-…  →  {..., "status": "failed", "error": "Instrume
   <tr><td>404</td><td><strong>The URL addresses something that doesn't exist</strong></td><td><code>InstrumentNotFound</code> on <code>GET /instruments/{source}/{isin}</code>; unknown routes</td></tr>
   <tr><td>409</td><td><strong>Clashes with stored data</strong>: a duplicate, a file already loaded</td><td><code>DuplicateInstrument</code> raised in a request (in an ingest job it ends the job <code>failed</code> instead)</td></tr>
   <tr><td>413</td><td>Payload too large</td><td>an upload limit, if files are ever posted</td></tr>
-  <tr><td>422</td><td><strong>Well-formed, but breaks a rule or refers to missing data</strong></td><td>FastAPI validation (list <code>detail</code>); <code>InvalidInput</code>, e.g. a price for an unknown ISIN</td></tr>
+  <tr><td>422</td><td><strong>Well-formed, but breaks a rule or refers to missing data</strong></td><td>FastAPI validation (list <code>detail</code>); <code>InvalidInput</code>: a missing object key, a file that repeats an ISIN, later a price for an unknown ISIN</td></tr>
   <tr><td>429</td><td>Too many requests; retry after the <code>Retry-After</code> header</td><td>rate limiting, if added</td></tr>
   <tr><td>500</td><td>A bug. <strong>Never returned on purpose.</strong></td><td>any exception that isn't a <code>DomainError</code></td></tr>
   <tr><td>503</td><td>A dependency is unavailable; try again later</td><td><code>/health</code> when the database is down</td></tr>
 </table>
-<div class="note"><strong>One known exception:</strong> <code>POST /ingest</code> answers <strong>404</strong> for a missing file (<code>InputFileNotFound(NotFound)</code>). By the rule above, a file named in the <em>body</em> is "refers to missing data", so 422 (<code>InvalidInput</code>). It was kept at 404 so clients see no change; switching it is a one-word change in <code>app/instrument/errors.py</code> plus its API test.</div>
+<div class="note"><strong>Applied to ingest:</strong> a missing object named in the <code>POST /ingest</code> body is a <strong>422</strong> (<code>InputObjectNotFound(InvalidInput)</code>): the URL exists, the body refers to missing data. It used to be a 404, kept only for compatibility; the switch to object keys changed the request body anyway, so the exception is gone.</div>
 <p><strong>The retry rule for loaders and other clients:</strong></p>
 <ul>
   <li><strong>4xx: don't retry the same request unchanged.</strong> It will fail the same way. Fix the data, wait for what is missing (for example the reference file), or alert a person. The exception is 429, which asks you to retry after a delay.</li>

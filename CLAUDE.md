@@ -3,11 +3,12 @@
 Learning project: ingest vendor instrument files (JSONL) into PostgreSQL. Keep it simple; clarity over cleverness. Comments explain why, not what. Full docs: docs/index.html.
 
 ## Stack
-Python 3.12, FastAPI (sync `def` endpoints; the one exception is the async SSE stream), SQLAlchemy 2.0 (declarative models, Core-style statements; no ORM Session), psycopg 3, PostgreSQL 16 (incl. LISTEN/NOTIFY), Alembic, pydantic-settings, Docker Compose, pytest + testcontainers. Web page: React + Vite + TypeScript, served by nginx.
+Python 3.12, FastAPI (sync `def` endpoints; the one exception is the async SSE stream), SQLAlchemy 2.0 (declarative models, Core-style statements; no ORM Session), psycopg 3, PostgreSQL 16 (incl. LISTEN/NOTIFY), Alembic, pydantic-settings, boto3 (S3; MinIO locally), Docker Compose, pytest + testcontainers (Postgres, MinIO). Web page: React + Vite + TypeScript, served by nginx.
 
 ## Structure
 - app/core/: config, logging, request_id (middleware + log record factory), errors (error kinds), sse (event-stream format). Imports nothing from features.
 - app/db/: base.py (Base + naming convention), engine.py (get_engine), listener.py (one LISTEN connection per process, fanned out to subscribers; started in the lifespan in main.py), models/ (all tables, one file per domain; models/__init__.py imports them all). Imports nothing from features.
+- app/storage/: FileSource protocol (exists, open_lines; both raise FileNotFoundError for a missing object), LocalFileSource (a folder, refuses keys outside it) and S3FileSource (boto3, path-style, streamed), picked by FILE_SOURCE through a registry in factory.py. Imports nothing from features.
 - web/: the React page (src/), nginx.conf (serves it, forwards /ingest to api) and its own Dockerfile. Separate compose service on :8088. No front-end tests yet (agreed); check it in a browser.
 - app/<feature>/: schemas, router, service, repository, reader, errors. Flat; split a file into a same-named subfolder only when it outgrows one file (e.g. reader.py -> parsers/ with one parser per vendor).
 - Flow: router (HTTP only) -> service (business flow, owns the transaction) -> repository (SQL only, takes a Connection, never commits).
@@ -19,7 +20,14 @@ Python 3.12, FastAPI (sync `def` endpoints; the one exception is the async SSE s
 - Services never import HTTP/FastAPI. The service still translates technical errors (e.g. IntegrityError + SQLSTATE) into domain errors.
 - Never expose raw DB messages to clients: domain error messages are client-facing; raw text goes to the log.
 - Add a new kind to app/core/errors.py only for a genuinely new HTTP category (with its status in STATUS_BY_KIND and a test).
-- Status codes: 404 = the URL addresses something that doesn't exist; 422 = body is well-formed but breaks a rule or refers to missing data (e.g. a price for an unknown ISIN); 409 = clashes with existing data (duplicate, file already loaded); 500 is never returned on purpose. Known exception: POST /ingest answers 404 for a missing file (kept for compatibility).
+- Status codes: 404 = the URL addresses something that doesn't exist; 422 = body is well-formed but breaks a rule or refers to missing data (e.g. a missing object key, a file that repeats an ISIN, later a price for an unknown ISIN); 409 = clashes with existing data (duplicate, file already loaded); 500 is never returned on purpose.
+
+## Files
+- Services never take paths: requests name an object key (instruments/<file>.jsonl), the service reads it through its FileSource and only sees parsed rows. read_jsonl(lines) opens nothing.
+- Slow reads (S3) happen before the transaction opens.
+- Key layout: one bucket (vendor-files), one prefix per kind of file: instruments/ now, prices/ later. Price files and bond reference files are always separate files; nothing may assume a combined file.
+- The API container has no ./data mount; minio-init uploads ./data at start-up. Local and S3 sources share contract tests (tests/integration/storage/).
+- MinIO images are pinned (minio/minio:RELEASE.2025-04-22T22-12-26Z, minio/mc:RELEASE.2025-08-13T08-35-41Z). The community edition no longer publishes images and these tags can't be pulled from a registry any more; swapping to another S3-compatible image changes only docker-compose.yml and tests/integration/conftest.py.
 
 ## Logging
 - Every request gets an id (app/core/request_id.py): a pure ASGI middleware (not @app.middleware("http"), which interferes with streaming responses) reuses a well-formed incoming X-Request-ID (nginx sends $request_id) or generates one, keeps it in a ContextVar and returns it as X-Request-ID. Never log a raw client-supplied id.
@@ -71,6 +79,7 @@ Python 3.12, FastAPI (sync `def` endpoints; the one exception is the async SSE s
 - `docker compose up --build` (runs `alembic upgrade head`, then the API on :8000 with 2 workers, docs at /docs; the page on :8088)
 - `docker compose run --rm -v "$PWD:/code" api alembic revision --autogenerate -m "..."` (the mount writes the new file into the repo)
 - `docker compose run --rm api alembic upgrade head | downgrade -1 | current | check`
+- MinIO console: http://localhost:9001 (lab / labsecret). Upload a file: the console, or `docker compose run --rm --entrypoint sh -v "$PWD/data:/seed:ro" minio-init -c 'mc alias set local http://minio:9000 lab labsecret && mc cp /seed/<file>.jsonl local/vendor-files/instruments/'`
 - `make docs` (regenerate the ER diagram); `docker compose down -v` (reset the database)
 
 ## Docs

@@ -35,6 +35,7 @@
       <li><a href="walkthrough.html">Code walkthrough</a></li>
       <li><a href="request-lifecycle.html">Request lifecycle</a></li>
       <li><a href="data-model.html" class="current" aria-current="page">Data model</a></li>
+      <li><a href="storage.html">File storage (S3)</a></li>
       <li><a href="api.html">API reference</a></li>
       <li class="part">Building</li>
       <li><a href="layers.html">Writing each layer</a></li>
@@ -77,7 +78,7 @@
 <table>
   <tr><th>Column</th><th>Type</th><th>Null</th><th>Notes</th></tr>
   <tr><td><code>id</code></td><td><code>uuid</code></td><td>no</td><td>Primary key, server default <code>gen_random_uuid()</code> (built into Postgres 13+). A UUID rather than a counter, because job ids appear in URLs: no guessing other ids, no leaking how many jobs exist.</td></tr>
-  <tr><td><code>source</code>, <code>file_path</code></td><td><code>text</code></td><td>no</td><td>From the request. The job reads them back from the row, so it needs only its id.</td></tr>
+  <tr><td><code>source</code>, <code>object_key</code></td><td><code>text</code></td><td>no</td><td>From the request: who sent the file, and its key in the vendor-file bucket (<a href="storage.html">File storage</a>). The job reads them back from the row, so it needs only its id. <code>object_key</code> was <code>file_path</code> until the move to S3; the column was renamed in place, by a hand-written migration (<a href="migrations.html#rename">why</a>).</td></tr>
   <tr><td><code>status</code></td><td><code>text</code></td><td>no</td><td><code>queued</code> → <code>running</code> → <code>succeeded</code> or <code>failed</code>, enforced by a check constraint.</td></tr>
   <tr><td><code>rows_total</code></td><td><code>integer</code></td><td>yes</td><td>Valid rows in the file; NULL until it has been parsed.</td></tr>
   <tr><td><code>rows_processed</code></td><td><code>integer</code></td><td>no</td><td>Progress, server default 0.</td></tr>
@@ -120,7 +121,7 @@
 
       <footer class="pager">
         <a href="request-lifecycle.html">← Request lifecycle</a>
-        <a href="api.html">API reference →</a>
+        <a href="storage.html">File storage (S3) →</a>
       </footer>
     </main>
   </div>

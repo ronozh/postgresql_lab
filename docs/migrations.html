@@ -32,6 +32,7 @@
       <li><a href="walkthrough.html">Code walkthrough</a></li>
       <li><a href="request-lifecycle.html">Request lifecycle</a></li>
       <li><a href="data-model.html">Data model</a></li>
+      <li><a href="storage.html">File storage (S3)</a></li>
       <li><a href="api.html">API reference</a></li>
       <li class="part">Building</li>
       <li><a href="layers.html">Writing each layer</a></li>
@@ -132,6 +133,19 @@ docker compose run --rm -v "$PWD:/code" api alembic check   # "No new upgrade op
   <li>It knows nothing about data: a type or nullability change may need a data step in between.</li>
   <li>Check the <code>downgrade()</code> too: does it destroy data, and is that acceptable? (Dropping <code>payload_hash</code> is fine: a hash can be recalculated.)</li>
 </ul>
+
+<h2 id="rename">A rename, written by hand</h2>
+<p>The move to S3 renamed <code>ingest_job.file_path</code> to <code>object_key</code>. Autogenerate compares names only, so it would have drafted:</p>
+<pre><code>op.add_column("ingest_job", sa.Column("object_key", sa.Text(), nullable=False))
+op.drop_column("ingest_job", "file_path")</code></pre>
+<p>That deletes every job's value, and on a table with rows the <code>NOT NULL</code> add fails anyway. The migration (<code>…_rename_ingest_job_file_path_to_object_.py</code>) was created with plain <code>alembic revision -m ...</code> and written by hand:</p>
+<pre><code>def upgrade() -&gt; None:
+    op.alter_column("ingest_job", "file_path", new_column_name="object_key")
+
+
+def downgrade() -&gt; None:
+    op.alter_column("ingest_job", "object_key", new_column_name="file_path")</code></pre>
+<p><code>ALTER TABLE ... RENAME COLUMN</code> is a metadata change: instant and lossless. Old rows keep their old paths as keys; they are history. Afterwards <code>alembic check</code> must report no differences (the model says <code>object_key</code>), and the migration test still runs the whole chain down to base and back up.</p>
 
 <h2>NOT NULL on a table that already has rows</h2>
 <p><code>ADD COLUMN x text NOT NULL</code> fails with <code>column "x" ... contains null values</code>: the existing rows would break the constraint immediately. Two ways out:</p>

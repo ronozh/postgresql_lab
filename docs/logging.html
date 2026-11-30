@@ -32,6 +32,7 @@
       <li><a href="walkthrough.html">Code walkthrough</a></li>
       <li><a href="request-lifecycle.html">Request lifecycle</a></li>
       <li><a href="data-model.html">Data model</a></li>
+      <li><a href="storage.html">File storage (S3)</a></li>
       <li><a href="api.html">API reference</a></li>
       <li class="part">Building</li>
       <li><a href="layers.html">Writing each layer</a></li>
@@ -136,7 +137,7 @@
 </ul>
 <p>In the code, one logger per module and lazy formatting:</p>
 <pre><code>log = logging.getLogger(__name__)
-log.info("Ingest started: file=%s source=%s", file_path, source)
+log.info("Ingest started: key=%s source=%s", object_key, source)
 log.warning("Line %d: invalid JSON (%s), skipped", line_no, exc)
 log.error("Duplicate instrument, savepoint rolled back: %s", exc.orig)   # raw DB text: log only
 log.exception("Health check failed")        # ERROR + the current traceback</code></pre>

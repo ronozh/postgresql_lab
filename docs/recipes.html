@@ -32,6 +32,7 @@
       <li><a href="walkthrough.html">Code walkthrough</a></li>
       <li><a href="request-lifecycle.html">Request lifecycle</a></li>
       <li><a href="data-model.html">Data model</a></li>
+      <li><a href="storage.html">File storage (S3)</a></li>
       <li><a href="api.html">API reference</a></li>
       <li class="part">Building</li>
       <li><a href="layers.html">Writing each layer</a></li>
@@ -312,7 +313,7 @@ raise PriceNotFound(source, isin, price_date)</code></pre>
 <p><strong>Goal</strong>: run an ingest without HTTP, from a scheduler or by hand. The growth rule: a thin <code>jobs.py</code> in the feature calling the same service.</p>
 <pre><code>"""Command-line entry point: ingest a file without HTTP.
 
-    python -m app.instrument.jobs /data/bonds.jsonl VENDOR_A
+    python -m app.instrument.jobs instruments/bonds.jsonl VENDOR_A
 """
 
 import argparse
@@ -322,19 +323,20 @@ from app.core.logging import setup_logging
 from app.db.engine import get_engine
 from app.core.errors import DomainError
 from app.instrument.service import InstrumentService
+from app.storage.factory import get_file_source
 
 
 def main(argv: list[str] | None = None) -&gt; int:
     parser = argparse.ArgumentParser(description="Ingest a JSONL file of instruments.")
-    parser.add_argument("file_path")
+    parser.add_argument("object_key")
     parser.add_argument("source")
     args = parser.parse_args(argv)
 
     setup_logging()
     # The same service the API uses: only the entry point differs.
-    service = InstrumentService(get_engine())
+    service = InstrumentService(get_engine(), get_file_source())
     try:
-        result = service.ingest_file(args.file_path, args.source)
+        result = service.ingest_file(args.object_key, args.source)
     except DomainError as exc:
         # Any business error becomes exit code 1 here, as the handler in
         # app/main.py turns it into a 4xx for HTTP.
@@ -346,14 +348,14 @@ def main(argv: list[str] | None = None) -&gt; int:
 
 if __name__ == "__main__":
     sys.exit(main())</code></pre>
-<pre><code>$ docker compose run --rm api python -m app.instrument.jobs /data/bonds.jsonl VENDOR_A
-... INFO    app.instrument.service: Ingest started: file=/data/bonds.jsonl source=VENDOR_A
-... INFO    app.instrument.service: Ingest finished: {'lines_read': 10, 'rows_inserted': 10, 'lines_failed': 0}
+<pre><code>$ docker compose run --rm api python -m app.instrument.jobs instruments/bonds.jsonl VENDOR_A
+... INFO    [-] app.instrument.service: Ingest started: key=instruments/bonds.jsonl source=VENDOR_A
+... INFO    [-] app.instrument.service: Ingest finished: {'lines_read': 10, 'rows_inserted': 10, 'lines_failed': 0}
 {"lines_read":10,"rows_inserted":10,"lines_failed":0}                       (exit code 0)
 
 $ # again: the same domain error that ends a duplicate ingest job as failed
-error: Instrument already exists for this source: source=VENDOR_A   (exit code 1)</code></pre>
-<p>Notice what didn't change: the service. That is the payoff of keeping HTTP out of it. Catching <code>DomainError</code> rather than a list of errors means a new error needs no change here either. Test <code>main([...])</code> directly in an integration test: it takes <code>argv</code> as a list and returns the exit code.</p>
+error: Instrument already exists for this source: source=VENDOR_A isin=AU0000ACGB01, … and 5 more   (exit code 1)</code></pre>
+<p>The job gets its file source the same way the router does (<code>get_file_source()</code>, so S3 in Compose), and outside a request its log lines show <code>[-]</code> for the request id. Notice what didn't change: the service. That is the payoff of keeping HTTP out of it. Catching <code>DomainError</code> rather than a list of errors means a new error needs no change here either. Test <code>main([...])</code> directly in an integration test: it takes <code>argv</code> as a list and returns the exit code.</p>
 
       <footer class="pager">
         <a href="layers.html">← Writing each layer</a>

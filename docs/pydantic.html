@@ -32,6 +32,7 @@
       <li><a href="walkthrough.html">Code walkthrough</a></li>
       <li><a href="request-lifecycle.html">Request lifecycle</a></li>
       <li><a href="data-model.html">Data model</a></li>
+      <li><a href="storage.html">File storage (S3)</a></li>
       <li><a href="api.html">API reference</a></li>
       <li class="part">Building</li>
       <li><a href="layers.html">Writing each layer</a></li>
@@ -108,7 +109,7 @@ maturity_date
 <h2>Validators: rules types can't express</h2>
 <pre><code>class IngestRequest(BaseModel):
     model_config = ConfigDict(extra="forbid", str_strip_whitespace=True)
-    file_path: str
+    object_key: str
     source: str = Field(min_length=1)
 
     @field_validator("source")
@@ -116,8 +117,9 @@ maturity_date
     def upper_source(cls, v: str) -&gt; str:
         return v.upper()
 
-IngestRequest(file_path="/data/a.jsonl", source="  vendor_a ")
-# file_path='/data/a.jsonl' source='VENDOR_A'</code></pre>
+IngestRequest(object_key="instruments/a.jsonl", source="  vendor_a ")
+# object_key='instruments/a.jsonl' source='VENDOR_A'</code></pre>
+<p>The project's real <code>IngestRequest</code> uses a validator for safety rather than tidying: <code>object_key</code> must be relative and contain no <code>..</code> segment, so a key that tries to leave the store is a 422 before any of our code runs (<a href="storage.html">File storage</a>).</p>
 <pre><code>class Window(BaseModel):
     start: date
     end: date

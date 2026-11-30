@@ -32,6 +32,7 @@
       <li><a href="walkthrough.html">Code walkthrough</a></li>
       <li><a href="request-lifecycle.html">Request lifecycle</a></li>
       <li><a href="data-model.html">Data model</a></li>
+      <li><a href="storage.html">File storage (S3)</a></li>
       <li><a href="api.html">API reference</a></li>
       <li class="part">Building</li>
       <li><a href="layers.html">Writing each layer</a></li>
@@ -65,20 +66,24 @@
   <tr><td><code>db/listener.py</code></td><td><code>Listener</code>: one Postgres <code>LISTEN</code> connection per process, fanning notifications out to in-process subscribers (the open event streams). Started in the lifespan in <code>main.py</code>; generic, imports no feature.</td></tr>
   <tr><td><code>db/models/__init__.py</code></td><td>Imports every model module and lists the classes in <code>__all__</code>. The one import Alembic and the ER diagram need.</td></tr>
   <tr><td><code>db/models/instrument.py</code></td><td><code>InstrumentSource(Base)</code>: the instrument tables. One module per domain (later <code>price.py</code>, <code>audit.py</code>, …).</td></tr>
+  <tr><td colspan="2"><strong>app/storage/</strong>: where vendor files come from; imports nothing from features (<a href="storage.html">File storage</a>)</td></tr>
+  <tr><td><code>storage/base.py</code></td><td><code>FileSource</code> protocol: <code>exists(key)</code>, <code>open_lines(key)</code>; both raise <code>FileNotFoundError</code> for a missing object.</td></tr>
+  <tr><td><code>storage/local.py</code>, <code>storage/s3.py</code></td><td><code>LocalFileSource(root)</code> (a folder; refuses keys outside it) and <code>S3FileSource(client, bucket)</code> (boto3, path-style, streamed).</td></tr>
+  <tr><td><code>storage/factory.py</code></td><td><code>get_file_source()</code>: picks one by <code>FILE_SOURCE</code> from a registry; cached per process.</td></tr>
   <tr><td colspan="2"><strong>app/instrument/</strong>: one feature, one folder, business code only</td></tr>
   <tr><td><code>schemas.py</code></td><td>Pydantic models crossing the API boundary: <code>IngestRequest</code>, <code>IngestAccepted</code>, <code>StoredIngestJob</code>, <code>StoredInstrument</code> (and <code>IngestResult</code> for the synchronous <code>ingest_file</code>).</td></tr>
   <tr><td><code>router.py</code></td><td>HTTP only: parse the request, call the service, return the result. No <code>try/except</code>: domain errors go to the handler in <code>main.py</code>. <code>get_instrument_service()</code> is the dependency.</td></tr>
   <tr><td><code>service.py</code></td><td><code>InstrumentService</code>: the business flow, and the transaction boundary: outer methods open the transaction (<code>engine.begin()</code> / <code>connect()</code>), inner ones take the caller's <code>Connection</code>. Raises domain errors.</td></tr>
   <tr><td><code>repository.py</code></td><td>SQL only: functions that take a <code>Connection</code> and run statements on tables imported from <code>app.db.models</code>. Never commit.</td></tr>
   <tr><td><code>reader.py</code></td><td><code>read_jsonl()</code>: pure file parsing, no DB, no HTTP.</td></tr>
-  <tr><td><code>errors.py</code></td><td>Domain exceptions, each of a kind: <code>InputFileNotFound</code> and <code>InstrumentNotFound</code> (<code>NotFound</code>), <code>DuplicateInstrument</code> (<code>Conflict</code>).</td></tr>
+  <tr><td><code>errors.py</code></td><td>Domain exceptions, each of a kind: <code>InstrumentNotFound</code>, <code>IngestJobNotFound</code> (<code>NotFound</code>); <code>DuplicateInstrument</code> (<code>Conflict</code>); <code>InputObjectNotFound</code>, <code>DuplicateInFile</code> (<code>InvalidInput</code>).</td></tr>
   <tr><td colspan="2"><strong>Around the app</strong></td></tr>
   <tr><td><code>alembic/env.py</code>, <code>alembic.ini</code></td><td>Alembic runtime: URL from Settings, <code>target_metadata = Base.metadata</code>, one <code>import app.db.models</code> for every table.</td></tr>
   <tr><td><code>alembic/versions/</code></td><td>One file per schema change (baseline, then <code>add payload_hash</code>).</td></tr>
   <tr><td><code>scripts/entrypoint.sh</code></td><td>Container start: <code>alembic upgrade head</code>, then <code>exec uvicorn</code>.</td></tr>
   <tr><td><code>scripts/gen_erd.py</code></td><td>Writes <code>docs/erd.mmd</code> and <code>docs/assets/erd.js</code> from <code>app.db.models</code> (<code>make docs</code>).</td></tr>
   <tr><td><code>tests/</code></td><td><code>unit/</code>, <code>api/</code>, <code>integration/</code>, each split by feature; <code>fixtures/&lt;feature&gt;/</code> holds data files. See <a href="testing.html">Testing</a>.</td></tr>
-  <tr><td><code>data/</code></td><td>Sample input, mounted read-only into the container at <code>/data</code>: <code>bonds.jsonl</code> (10 instruments), <code>bonds_100.jsonl</code> (100, for watching the progress bar).</td></tr>
+  <tr><td><code>data/</code></td><td>Sample vendor files, uploaded by the one-shot <code>minio-init</code> service to the bucket <code>vendor-files</code> under <code>instruments/</code>: <code>bonds.jsonl</code> (10 instruments), <code>bonds_100.jsonl</code> (100, for watching the progress bar). The API doesn't mount it.</td></tr>
   <tr><td><code>web/</code></td><td>The web page: Vite + React + TypeScript in <code>src/</code> (<code>App.tsx</code> the page, <code>api.ts</code> the POST and the <code>EventSource</code>), <code>nginx.conf</code> (serve the page, forward <code>/ingest</code> to the API) and a two-stage <code>Dockerfile</code> (Node builds, nginx serves). A separate Compose service on port 8088.</td></tr>
   <tr><td><code>docs/</code></td><td>This site, the generated ER diagram, and vendored Mermaid.</td></tr>
   <tr><td><code>Dockerfile</code>, <code>docker-compose.yml</code></td><td>Image build; the <code>db</code> and <code>api</code> services with healthcheck and environment.</td></tr>
@@ -191,7 +196,7 @@
 </figure>
 <p>Each layer knows only the layer below it:</p>
 <ul>
-  <li><strong>Router</strong> knows routes and schemas, nothing about SQL, and has no <code>try/except</code> for domain errors. Each error declares a kind (<code>NotFound</code>, <code>Conflict</code>, …) and one handler in <code>main.py</code> maps kinds to status codes: <code>InputFileNotFound</code> → 404, <code>DuplicateInstrument</code> → 409, <code>InstrumentNotFound</code> → 404 (<a href="layers.html#errors">why</a>).</li>
+  <li><strong>Router</strong> knows routes and schemas, nothing about SQL, and has no <code>try/except</code> for domain errors. Each error declares a kind (<code>NotFound</code>, <code>Conflict</code>, …) and one handler in <code>main.py</code> maps kinds to status codes: <code>InstrumentNotFound</code>, <code>IngestJobNotFound</code> → 404; <code>DuplicateInstrument</code> → 409; <code>InputObjectNotFound</code>, <code>DuplicateInFile</code> → 422 (<a href="layers.html#errors">why</a>).</li>
   <li><strong>Service</strong> decides what happens and owns the transaction. It never raises <code>HTTPException</code>, so a CLI or batch job could reuse it unchanged.</li>
   <li><strong>Repository</strong> runs statements on the Connection it is given and never commits. It is the only place to change when comparing insert strategies (bulk insert vs <code>ON CONFLICT</code> vs <code>COPY</code>).</li>
   <li><strong>app/db/</strong> and <strong>app/core/</strong> import nothing from features, so infrastructure can never become tangled with business code.</li>

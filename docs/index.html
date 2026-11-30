@@ -32,6 +32,7 @@
       <li><a href="walkthrough.html">Code walkthrough</a></li>
       <li><a href="request-lifecycle.html">Request lifecycle</a></li>
       <li><a href="data-model.html">Data model</a></li>
+      <li><a href="storage.html">File storage (S3)</a></li>
       <li><a href="api.html">API reference</a></li>
       <li class="part">Building</li>
       <li><a href="layers.html">Writing each layer</a></li>
@@ -50,7 +51,7 @@
 
 <h2>What it does</h2>
 <ul>
-  <li><code>POST /ingest</code> starts an <strong>ingest job</strong> and answers 202 at once. In the background the job reads a JSONL file of bonds (one JSON object per line) and inserts every valid line into the <code>instrument_source</code> table, <strong>in one transaction</strong>. Lines that aren't valid JSON, or have no <code>isin</code>, are skipped.</li>
+  <li><code>POST /ingest</code> starts an <strong>ingest job</strong> and answers 202 at once. In the background the job reads a JSONL file of bonds (one JSON object per line) from an S3 bucket (MinIO locally), named by its object key, and inserts every valid line into the <code>instrument_source</code> table, <strong>in one transaction</strong>. Lines that aren't valid JSON, or have no <code>isin</code>, are skipped.</li>
   <li>A <strong>web page</strong> (React, served by nginx on <a href="http://localhost:8088">localhost:8088</a>) starts a job and shows its status and a progress bar live. The updates are pushed: Postgres <code>LISTEN/NOTIFY</code> carries them between the API's worker processes, and Server-Sent Events carry them to the browser.</li>
   <li>Each row keeps the vendor's original object as JSONB, plus the source it came from. A unique key on <code>(isin, source)</code> allows one row per ISIN per vendor, so ingesting the same file twice fails as a whole: the job ends <code>failed</code> and nothing is inserted.</li>
   <li><code>GET /instruments/{source}/{isin}</code> reads one stored row back. <code>GET /health</code> checks the database connection.</li>

@@ -1,11 +1,12 @@
 # postgresql_lab
 
 A learning project: `POST /ingest` starts a background job that reads a JSONL
-file of bonds and writes the rows into PostgreSQL, a small React page shows
+file of bonds from an S3 bucket (MinIO locally) and writes the rows into
+PostgreSQL, a small React page shows
 the job's status and progress live, and `GET /instruments/{source}/{isin}`
 reads a row back. It runs on FastAPI (sync, plus one async event stream),
 SQLAlchemy 2.0 (declarative models, Core-style statements), psycopg 3,
-Alembic, Postgres LISTEN/NOTIFY, React + Vite behind nginx, and Docker
+Alembic, Postgres LISTEN/NOTIFY, boto3 + MinIO, React + Vite behind nginx, and Docker
 Compose.
 
 **Full documentation:** open [`docs/index.html`](docs/index.html) in a
@@ -26,14 +27,17 @@ This README is the short practical version.
 docker compose up --build
 ```
 
-On startup the `api` container runs `alembic upgrade head`, then starts the
-API on http://localhost:8000 with two worker processes. Interactive docs are
+On startup MinIO (local S3) comes up and the one-shot `minio-init` creates the
+bucket `vendor-files` and uploads `./data/*.jsonl` under `instruments/`
+(console: http://localhost:9001, `lab` / `labsecret`). Then the `api`
+container runs `alembic upgrade head` and starts the API on
+http://localhost:8000 with two worker processes. Interactive docs are
 at `/docs`. The `web` container serves the page on **http://localhost:8088**
 (nginx; it also forwards `/ingest` to the API).
 
 ### Watch an ingest live
 
-Open http://localhost:8088, keep `/data/bonds_100.jsonl` (100 instruments)
+Open http://localhost:8088, keep the object key `instruments/bonds_100.jsonl` (100 instruments)
 and a source, and click **Start**. The status goes Queued → Ingesting… with
 a progress bar → Complete in about 10 s (Compose sets
 `INGEST_SIMULATED_DELAY_PER_ROW_SECONDS: "0.1"`). Start the same file and
@@ -57,7 +61,7 @@ curl -s localhost:8000/health
 
 curl -s -i -X POST localhost:8000/ingest \
   -H 'Content-Type: application/json' \
-  -d '{"file_path": "/data/bonds.jsonl", "source": "VENDOR_A"}'
+  -d '{"object_key": "instruments/bonds.jsonl", "source": "VENDOR_A"}'
 # HTTP/1.1 202 Accepted
 # location: /ingest/jobs/<job_id>
 # {"job_id":"<job_id>","status":"queued"}
@@ -69,8 +73,10 @@ curl -s -N localhost:8000/ingest/jobs/<job_id>/events  # the same, live (SSE)
 # data: {"job_id":"…","status":"succeeded","rows_total":10,"rows_processed":10,…}
 ```
 
-`/data` is `./data` from this repo, mounted read-only into the container.
-To see the log lines: `docker compose logs -f api`. Each line has the
+`object_key` is the file's key in the bucket, never a server path: the API
+doesn't mount `./data`; it reads through S3. A missing object or a malformed
+key (absolute, `..`) is a 422. To add a file, upload it in the MinIO console
+or with `mc` (docs → File storage). To see the log lines: `docker compose logs -f api`. Each line has the
 request's id in brackets, the same as the response's `X-Request-ID` header:
 `docker compose logs api | grep <id>` follows one ingest from POST to job end. To also see the SQL,
 set `SQL_ECHO: "true"` in `docker-compose.yml`.
@@ -161,6 +167,8 @@ app/
   core/                config, logging, request_id (X-Request-ID + log field), errors (the error kinds), sse
   db/                  base.py (Base + naming convention), engine.py, listener.py (one LISTEN
                        connection per process), models/ (every table)
+  storage/             FileSource (exists, open_lines): local.py (a folder), s3.py (boto3),
+                       factory.py (picked by FILE_SOURCE)
   instrument/          schemas, router, service, repository, reader, errors
 alembic/               env.py (one `import app.db.models`) + versions/
 scripts/entrypoint.sh  alembic upgrade head, then uvicorn
@@ -168,7 +176,7 @@ scripts/gen_erd.py     ER diagram from the models (make docs)
 docs/                  offline HTML docs + generated erd.mmd
 tests/                 unit/<feature>/  api/<feature>/  integration/<feature>/  fixtures/<feature>/
 web/                   the page: Vite + React + TypeScript (src/), nginx.conf, Dockerfile (Node builds, nginx serves)
-data/                  sample files: bonds.jsonl (10), bonds_100.jsonl (100)
+data/                  sample files, uploaded to MinIO by minio-init: bonds.jsonl (10), bonds_100.jsonl (100)
 ```
 
 Why this shape:
@@ -187,8 +195,8 @@ Why this shape:
   SQL, and has no `try/except` for domain errors. Each domain error subclasses
   a kind from `app/core/errors.py` (`NotFound`, `Conflict`, `InvalidInput`),
   and one exception handler in `app/main.py` maps kinds to status codes:
-  `InputFileNotFound` → 404, `DuplicateInstrument` → 409,
-  `InstrumentNotFound` and `IngestJobNotFound` → 404. A router that forgot
+  `InstrumentNotFound` and `IngestJobNotFound` → 404, `DuplicateInstrument`
+  → 409, `InputObjectNotFound` and `DuplicateInFile` → 422. A router that forgot
   another feature's error would otherwise turn it into a 500. Endpoints are
   plain `def`, except the job's event stream: an `async def`, so an open
   stream doesn't hold one of the thread pool's threads for the whole job.
@@ -363,16 +371,17 @@ uv pip install -r requirements-dev.txt
 .venv/bin/pytest -m "not integration"    # same as the first, by marker
 ```
 
-- **unit** (30): `read_jsonl()` on fixture files (valid, bad lines,
-  duplicates); the ER diagram is in sync with the models and renders types
+- **unit** (40): `read_jsonl()` on lines (lists of strings and fixture
+  files: valid, bad lines, duplicates); `LocalFileSource` (reads lines,
+  missing key, keys escaping its root refused) and the source factory; the ER diagram is in sync with the models and renders types
   correctly; every table lives in `app/db/models/` and the package imports
   every model module; the SSE wire format; pool settings from env and their
   validation; the request id on log records; finding duplicate ISINs in a
   file and the duplicate messages (first five, line numbers). No DB, no app.
-- **api** (30): FastAPI `TestClient` with the service replaced by a fake
+- **api** (36): FastAPI `TestClient` with the service replaced by a fake
   through `dependency_overrides`. Checks status codes, bodies and the
   arguments passed to the service: `POST /ingest` (202 + `Location` + the
-  background run, 404, 422), `GET /ingest/jobs/{id}` (200, 404, 422), the
+  background run; 422 for a missing object, a malformed key or a bad body), `GET /ingest/jobs/{id}` (200, 404, 422), the
   event stream with a fake listener (one event for a finished job, merged
   notifications, 404) and `GET /instruments/{source}/{isin}` (200, 404).
   `test_request_id.py`: every response has an `X-Request-ID`, a valid incoming
@@ -381,8 +390,8 @@ uv pip install -r requirements-dev.txt
   checks the domain-error handler: each kind's status, the fallback 400, the
   `{"detail": ...}` shape, and that a crash's text never reaches the client.
   No DB.
-- **integration** (23): one `postgres:16` container per session
-  (testcontainers). `alembic upgrade head` runs against it, tables are
+- **integration** (35): one `postgres:16` and one MinIO container per
+  session (testcontainers; MinIO from the same pinned image as Compose). `alembic upgrade head` runs against it, tables are
   truncated before each test, and the real service is used: ingest → 10
   rows; again → `DuplicateInstrument` and still 10 rows; other source → 20
   rows; a duplicate inside one file inserts nothing; bad lines are skipped
@@ -391,7 +400,10 @@ uv pip install -r requirements-dev.txt
   database text. The inner service methods join a caller's transaction: its
   rollback undoes them, and a duplicate leaves it usable (savepoint). Ingest
   jobs: a job runs to `succeeded`, a duplicate ends `failed` with a clean
-  error, a missing file creates no job, every change is notified, and NOTIFY
+  error, a missing object creates no job, every change is notified, and NOTIFY
   is sent on commit only. The listener delivers a notification to its
   subscriber, and an end-to-end test follows a running job's stream to
-  `succeeded`. Plus a test that runs `downgrade base` and then `upgrade head`.
+  `succeeded`. File sources: the same contract tests run against
+  `LocalFileSource` and `S3FileSource` on MinIO, and an ingest job reads its
+  file from MinIO end to end. Plus a test that runs `downgrade base` and then
+  `upgrade head`.

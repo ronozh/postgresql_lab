@@ -32,6 +32,7 @@
       <li><a href="walkthrough.html">Code walkthrough</a></li>
       <li><a href="request-lifecycle.html">Request lifecycle</a></li>
       <li><a href="data-model.html">Data model</a></li>
+      <li><a href="storage.html">File storage (S3)</a></li>
       <li><a href="api.html">API reference</a></li>
       <li class="part">Building</li>
       <li><a href="layers.html">Writing each layer</a></li>
@@ -100,6 +101,9 @@
   <dt>executemany</dt>
   <dd>One statement sent with many parameter sets; how a list of dicts passed to <code>conn.execute(insert(...), values)</code> is sent.</dd>
 
+  <dt>FileSource</dt>
+  <dd>The small interface (<code>exists(key)</code>, <code>open_lines(key)</code>) the service reads vendor files through, so it never sees a path, a bucket or a client. Two implementations, <code>LocalFileSource</code> and <code>S3FileSource</code>, pass the same contract tests. See <a href="storage.html">File storage</a>.</dd>
+
   <dt>Fixture (pytest)</dt>
   <dd>A function that prepares something a test needs (a client, a database) and is requested by naming it as a test argument. Also: the data files in <code>tests/fixtures/</code>.</dd>
 
@@ -151,6 +155,9 @@
   <dt>Migration (revision)</dt>
   <dd>One file in <code>alembic/versions/</code> with <code>upgrade()</code> and <code>downgrade()</code>, linked to its parent by <code>down_revision</code>.</dd>
 
+  <dt>MinIO</dt>
+  <dd>An S3-compatible object store, run in Docker Compose so the app uses the real S3 code path (boto3) without an AWS account. Its community edition is in maintenance mode; the image is pinned. See <a href="storage.html">File storage</a>.</dd>
+
   <dt>Model package (app.db.models)</dt>
   <dd>The package holding every table, one module per domain. Its <code>__init__.py</code> imports them all, so Alembic and the ER diagram need a single import.</dd>
 
@@ -159,6 +166,9 @@
 
   <dt>Naming convention</dt>
   <dd>Patterns on the MetaData that generate constraint names (<code>pk_…</code>, <code>uq_…</code>), so migrations can refer to them reliably.</dd>
+
+  <dt>Object key, bucket, prefix</dt>
+  <dd>S3 terms. A <strong>bucket</strong> is a named store (<code>vendor-files</code>); an <strong>object key</strong> is a file's name inside it (<code>instruments/bonds.jsonl</code>); a <strong>prefix</strong> is the leading part of keys, used like a folder (<code>instruments/</code> for bond reference files, <code>prices/</code> later). <code>POST /ingest</code> takes a key, never a path. See <a href="storage.html">File storage</a>.</dd>
 
   <dt>ON CONFLICT (upsert)</dt>
   <dd>PostgreSQL's <code>INSERT … ON CONFLICT DO NOTHING / DO UPDATE</code>: decide what happens when a row's key already exists, in one statement. See <a href="sqlalchemy.html">SQLAlchemy</a>.</dd>
